@@ -1,5 +1,30 @@
 from importlib.metadata import version
 
+from dbt_dataset_gen.errors import (
+    CheckConstraintWarning,
+    CyclicRelationshipError,
+    DatasetGenError,
+    DatasetGenWarning,
+    ImpossibleConstraintError,
+    ManifestError,
+    UnknownTypeWarning,
+    UnresolvableRelationshipWarning,
+    UnsupportedTestWarning,
+    UntypedColumnWarning,
+)
+
 __version__ = version("dbt-dataset-gen")
 
-__all__ = ["__version__"]
+__all__ = [
+    "CheckConstraintWarning",
+    "CyclicRelationshipError",
+    "DatasetGenError",
+    "DatasetGenWarning",
+    "ImpossibleConstraintError",
+    "ManifestError",
+    "UnknownTypeWarning",
+    "UnresolvableRelationshipWarning",
+    "UnsupportedTestWarning",
+    "UntypedColumnWarning",
+    "__version__",
+]

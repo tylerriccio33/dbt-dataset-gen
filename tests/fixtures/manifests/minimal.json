@@ -1,0 +1,449 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+    "dbt_version": "1.12.8"
+  },
+  "nodes": {
+    "test.shop_project.source_unique_shop_customers_customer_id.1": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.source_unique_shop_customers_customer_id.1",
+      "column_name": "customer_id",
+      "attached_node": null,
+      "test_metadata": {
+        "name": "unique",
+        "kwargs": {
+          "column_name": "customer_id",
+          "model": "{{ get_where_subquery(source('shop', 'customers')) }}"
+        },
+        "namespace": null
+      },
+      "depends_on": {
+        "macros": [
+          "macro.dbt.test_unique"
+        ],
+        "nodes": [
+          "source.shop_project.shop.customers"
+        ]
+      },
+      "sources": [
+        [
+          "shop",
+          "customers"
+        ]
+      ]
+    },
+    "test.shop_project.source_accepted_values_shop_customers_tier.2": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.source_accepted_values_shop_customers_tier.2",
+      "column_name": "tier",
+      "attached_node": null,
+      "test_metadata": {
+        "name": "accepted_values",
+        "kwargs": {
+          "column_name": "tier",
+          "values": [
+            "bronze",
+            "silver",
+            "gold"
+          ],
+          "model": "{{ get_where_subquery(source('shop', 'customers')) }}"
+        },
+        "namespace": null
+      },
+      "depends_on": {
+        "macros": [
+          "macro.dbt.test_accepted_values"
+        ],
+        "nodes": [
+          "source.shop_project.shop.customers"
+        ]
+      },
+      "sources": []
+    },
+    "test.shop_project.source_not_null_shop_orders_order_id.3": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.source_not_null_shop_orders_order_id.3",
+      "column_name": "order_id",
+      "attached_node": null,
+      "test_metadata": {
+        "name": "not_null",
+        "kwargs": {
+          "column_name": "order_id",
+          "model": "{{ get_where_subquery(source('shop', 'orders')) }}"
+        },
+        "namespace": null
+      },
+      "depends_on": {
+        "macros": [
+          "macro.dbt.test_not_null"
+        ],
+        "nodes": [
+          "source.shop_project.shop.orders"
+        ]
+      },
+      "sources": []
+    },
+    "test.shop_project.source_unique_shop_orders_order_id.4": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.source_unique_shop_orders_order_id.4",
+      "column_name": "order_id",
+      "attached_node": null,
+      "test_metadata": {
+        "name": "unique",
+        "kwargs": {
+          "column_name": "order_id",
+          "model": "{{ get_where_subquery(source('shop', 'orders')) }}"
+        },
+        "namespace": null
+      },
+      "depends_on": {
+        "macros": [
+          "macro.dbt.test_unique"
+        ],
+        "nodes": [
+          "source.shop_project.shop.orders"
+        ]
+      },
+      "sources": []
+    },
+    "test.shop_project.source_relationships_shop_orders_customer_id.5": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.source_relationships_shop_orders_customer_id.5",
+      "column_name": "customer_id",
+      "attached_node": null,
+      "test_metadata": {
+        "name": "relationships",
+        "kwargs": {
+          "column_name": "customer_id",
+          "to": "source('shop', 'customers')",
+          "field": "customer_id",
+          "model": "{{ get_where_subquery(source('shop', 'orders')) }}"
+        },
+        "namespace": null
+      },
+      "depends_on": {
+        "macros": [
+          "macro.dbt.test_relationships"
+        ],
+        "nodes": [
+          "source.shop_project.shop.customers",
+          "source.shop_project.shop.orders"
+        ]
+      },
+      "sources": []
+    },
+    "test.shop_project.dbt_utils_source_expression_is_true.6": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.dbt_utils_source_expression_is_true.6",
+      "column_name": null,
+      "attached_node": null,
+      "test_metadata": {
+        "name": "expression_is_true",
+        "kwargs": {
+          "expression": "amount >= 0",
+          "model": "{{ get_where_subquery(source('shop', 'orders')) }}"
+        },
+        "namespace": "dbt_utils"
+      },
+      "depends_on": {
+        "macros": [
+          "macro.dbt.test_expression_is_true"
+        ],
+        "nodes": [
+          "source.shop_project.shop.orders"
+        ]
+      },
+      "sources": []
+    },
+    "test.shop_project.not_null_stg_orders_order_id.7": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.not_null_stg_orders_order_id.7",
+      "column_name": "order_id",
+      "attached_node": "model.shop_project.stg_orders",
+      "test_metadata": {
+        "name": "not_null",
+        "kwargs": {
+          "column_name": "order_id",
+          "model": "{{ get_where_subquery(ref('stg_orders')) }}"
+        },
+        "namespace": null
+      },
+      "depends_on": {
+        "macros": [
+          "macro.dbt.test_not_null"
+        ],
+        "nodes": [
+          "model.shop_project.stg_orders"
+        ]
+      },
+      "sources": []
+    },
+    "test.shop_project.assert_positive.8": {
+      "resource_type": "test",
+      "unique_id": "test.shop_project.assert_positive.8",
+      "depends_on": {
+        "macros": [],
+        "nodes": [
+          "source.shop_project.shop.orders"
+        ]
+      }
+    },
+    "model.shop_project.stg_orders": {
+      "resource_type": "model",
+      "unique_id": "model.shop_project.stg_orders",
+      "depends_on": {
+        "macros": [],
+        "nodes": [
+          "source.shop_project.shop.orders"
+        ]
+      }
+    }
+  },
+  "sources": {
+    "source.shop_project.shop.customers": {
+      "database": "dev",
+      "schema": "raw",
+      "name": "customers",
+      "resource_type": "source",
+      "package_name": "shop_project",
+      "path": "models/staging/_sources.yml",
+      "original_file_path": "models/staging/_sources.yml",
+      "unique_id": "source.shop_project.shop.customers",
+      "source_name": "shop",
+      "identifier": "customers",
+      "columns": {
+        "customer_id": {
+          "name": "customer_id",
+          "description": "",
+          "meta": {},
+          "data_type": "integer",
+          "constraints": [
+            {
+              "type": "primary_key",
+              "name": null,
+              "expression": null,
+              "warn_unenforced": true,
+              "warn_unsupported": true,
+              "to": null,
+              "to_columns": []
+            }
+          ],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        },
+        "email": {
+          "name": "email",
+          "description": "",
+          "meta": {},
+          "data_type": "varchar(120)",
+          "constraints": [
+            {
+              "type": "unique",
+              "name": null,
+              "expression": null,
+              "warn_unenforced": true,
+              "warn_unsupported": true,
+              "to": null,
+              "to_columns": []
+            }
+          ],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        },
+        "tier": {
+          "name": "tier",
+          "description": "",
+          "meta": {},
+          "data_type": "varchar(10)",
+          "constraints": [],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        },
+        "is_active": {
+          "name": "is_active",
+          "description": "",
+          "meta": {},
+          "data_type": null,
+          "constraints": [],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        },
+        "home_lat": {
+          "name": "home_lat",
+          "description": "",
+          "meta": {
+            "dataset_gen": {
+              "min": 40.0,
+              "max": 41.0
+            }
+          },
+          "data_type": "double",
+          "constraints": [],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        },
+        "nickname": {
+          "name": "nickname",
+          "description": "",
+          "meta": {},
+          "data_type": "text",
+          "constraints": [],
+          "quote": null,
+          "config": {
+            "meta": {
+              "dataset_gen": {
+                "fakeit": "animal_pet_name",
+                "null_rate": 0.0
+              }
+            },
+            "tags": []
+          },
+          "tags": []
+        }
+      },
+      "meta": {},
+      "config": {
+        "enabled": true
+      }
+    },
+    "source.shop_project.shop.orders": {
+      "database": "dev",
+      "schema": "raw",
+      "name": "orders",
+      "resource_type": "source",
+      "package_name": "shop_project",
+      "path": "models/staging/_sources.yml",
+      "original_file_path": "models/staging/_sources.yml",
+      "unique_id": "source.shop_project.shop.orders",
+      "source_name": "shop",
+      "identifier": "orders",
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "description": "",
+          "meta": {},
+          "data_type": "uuid",
+          "constraints": [],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "description": "",
+          "meta": {},
+          "data_type": "integer",
+          "constraints": [
+            {
+              "type": "not_null",
+              "name": null,
+              "expression": null,
+              "warn_unenforced": true,
+              "warn_unsupported": true,
+              "to": null,
+              "to_columns": []
+            },
+            {
+              "type": "foreign_key",
+              "name": null,
+              "expression": null,
+              "warn_unenforced": true,
+              "warn_unsupported": true,
+              "to": "source('shop', 'customers')",
+              "to_columns": [
+                "customer_id"
+              ]
+            }
+          ],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        },
+        "amount": {
+          "name": "amount",
+          "description": "",
+          "meta": {},
+          "data_type": "decimal(10, 2)",
+          "constraints": [
+            {
+              "type": "check",
+              "name": null,
+              "expression": "amount >= 0",
+              "warn_unenforced": true,
+              "warn_unsupported": true,
+              "to": null,
+              "to_columns": []
+            }
+          ],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        }
+      },
+      "meta": {},
+      "config": {
+        "enabled": true
+      }
+    },
+    "source.shop_project.shop.events": {
+      "database": "dev",
+      "schema": "raw",
+      "name": "events",
+      "resource_type": "source",
+      "package_name": "shop_project",
+      "path": "models/marts/_sources.yml",
+      "original_file_path": "models/marts/_sources.yml",
+      "unique_id": "source.shop_project.shop.events",
+      "source_name": "shop",
+      "identifier": "events",
+      "columns": {
+        "event_id": {
+          "name": "event_id",
+          "description": "",
+          "meta": {},
+          "data_type": "bigint",
+          "constraints": [],
+          "quote": null,
+          "config": {
+            "meta": {},
+            "tags": []
+          },
+          "tags": []
+        }
+      },
+      "meta": {},
+      "config": {
+        "enabled": true
+      }
+    }
+  }
+}
