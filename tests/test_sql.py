@@ -5,7 +5,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from dbt_dataset_gen.sql import ident, literal, qualified
+from dbt_dataset_gen.sql import base36, ident, literal, qualified, scalar
 
 _TEXT = st.text(st.characters(blacklist_categories=("Cs",), blacklist_characters="\x00"))
 
@@ -42,3 +42,11 @@ def test_ident_round_trip(name: str) -> None:
         description = conn.execute(f"SELECT 1 AS {ident(name)}").description
         assert description is not None
         assert description[0][0] == name
+
+
+@given(st.integers(0, 36**3 - 1))
+def test_base36(position: int) -> None:
+    with duckdb.connect() as conn:
+        value: object = conn.execute(f"SELECT {base36(str(position), 3)}").fetchall()[0][0]
+        assert int(str(value), 36) == position
+        assert scalar(conn, f"SELECT length({base36(str(position), 3)})") == 3
