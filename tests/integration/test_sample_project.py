@@ -92,6 +92,11 @@ def test_generate_then_dbt_build(project: Path) -> None:
     assert (
         report.generators["shop.payments.card_number"] == "fakeit_payment_credit_card_luhn_number"
     )
+    assert report.generators["shop.payments.attempt"] == "sequence per (order_id)"
+    with duckdb.connect(str(database)) as conn:
+        repeats: object = conn.execute("SELECT max(attempt) FROM raw.payments").fetchall()[0][0]
+    assert isinstance(repeats, int)
+    assert repeats > 1
     _build(project, database)
 
 

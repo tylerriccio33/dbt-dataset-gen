@@ -221,3 +221,29 @@ def test_rejects_unsupported_schema(tmp_path: Path, metadata: Json) -> None:
     _ = path.write_text(json.dumps({"metadata": metadata, "sources": {}}))
     with pytest.raises(ManifestError, match="unsupported manifest schema"):
         _ = load_manifest(path, ["models"])
+
+
+def test_unique_combination_of_columns() -> None:
+    def combination(namespace: str | None, columns: list[str]) -> Json:
+        return {
+            "resource_type": "test",
+            "attached_node": None,
+            "column_name": None,
+            "depends_on": {"nodes": ["source.p.s.t"]},
+            "test_metadata": {
+                "name": "unique_combination_of_columns",
+                "namespace": namespace,
+                "kwargs": {"combination_of_columns": columns},
+            },
+        }
+
+    columns: dict[str, object] = {"A": {"name": "A", "data_type": "int"}}
+    nodes = {
+        "t1": combination("dbt_utils", ["a", "b"]),
+        "t2": combination(None, ["b", "c"]),
+        "t3": combination("other_pkg", ["a"]),
+    }
+    manifest: Json = {"sources": {"source.p.s.t": _source(columns)}, "nodes": nodes}
+    tables, warnings = parse_manifest(manifest, ["models/staging"])
+    assert tables[0].unique_sets == (("A", "b"), ("b", "c"))
+    assert [str(w) for w in warnings] == ["t3: this test is not guaranteed"]

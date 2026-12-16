@@ -9,7 +9,7 @@ from dbt_dataset_gen.errors import (
     UntypedColumnWarning,
 )
 from dbt_dataset_gen.manifest import ColumnSpec, Relationship, SourceTable
-from dbt_dataset_gen.planner import plan, topological_order
+from dbt_dataset_gen.planner import ColumnPlan, plan, topological_order
 from dbt_dataset_gen.sql import create_table
 
 
@@ -99,9 +99,79 @@ def test_composite_unique() -> None:
     bad = table("t", ColumnSpec("flag", "boolean"), unique_sets=(("flag",),))
     with pytest.raises(ImpossibleConstraintError, match="unique set"):
         _ = plan([bad], 3, None, 0.1)
+    parent = table("x", ColumnSpec("a", "int"))
     fk_only = table("u", ColumnSpec("a", "int", relationship=fk("x", "a")), unique_sets=(("a",),))
     with pytest.raises(ImpossibleConstraintError, match="unique set"):
-        _ = plan([table("x", ColumnSpec("a", "int")), fk_only], 3, None, 0.1)
+        _ = plan([parent, fk_only], 3, {"s.x": 2}, 0.1)
+    plans, _ = plan([parent, fk_only], 3, None, 0.1)
+    assert plans[1].columns[0].unique
+
+
+def _columns(*tables: SourceTable) -> dict[str, ColumnPlan]:
+    plans, _ = plan(tables, 100, None, 0.1)
+    return {c.name: c for c in plans[-1].columns}
+
+
+def test_unique_set_numbers_key_within_other_columns() -> None:
+    cols = _columns(
+        table("x", ColumnSpec("id", "int")),
+        table(
+            "t",
+            ColumnSpec("order_id", "int", relationship=fk("x")),
+            ColumnSpec("line", "smallint"),
+            ColumnSpec("sku", "varchar(8)"),
+            unique_sets=(("order_id", "line"), ("order_id", "sku", "line")),
+        ),
+    )
+    line = cols["line"]
+    assert (line.unique, line.not_null) == (False, True)
+    assert line.generator == "sequence per (order_id)"
+    assert line.unique_sql is not None
+    assert 'PARTITION BY "order_id"' in line.unique_sql
+    assert not cols["sku"].unique
+
+
+def test_unique_set_key_shared_by_two_sets_is_made_unique() -> None:
+    cols = _columns(
+        table(
+            "t",
+            ColumnSpec("a", "int"),
+            ColumnSpec("b", "int"),
+            ColumnSpec("c", "int"),
+            unique_sets=(("a", "b"), ("a", "c")),
+        )
+    )
+    assert (cols["a"].unique, cols["a"].generator) == (True, "sequence")
+    assert not cols["b"].unique
+
+
+def test_unique_set_never_numbers_on_a_numbered_column() -> None:
+    cols = _columns(
+        table(
+            "t",
+            ColumnSpec("a", "int"),
+            ColumnSpec("b", "int"),
+            ColumnSpec("c", "int"),
+            unique_sets=(("a", "b"), ("c", "b")),
+        )
+    )
+    assert cols["a"].generator == "sequence per (b)"
+    assert (cols["c"].unique, cols["c"].generator) == (True, "sequence")
+
+
+def test_unique_set_with_text_key_or_unique_member() -> None:
+    cols = _columns(
+        table(
+            "t",
+            ColumnSpec("code", "varchar(6)"),
+            ColumnSpec("email", "varchar(60)", unique=True),
+            ColumnSpec("flag", "boolean"),
+            unique_sets=(("code", "flag"), ("flag", "email")),
+        )
+    )
+    assert (cols["code"].unique, cols["code"].not_null) == (True, True)
+    assert (cols["email"].unique, cols["email"].not_null) == (True, True)
+    assert not cols["flag"].not_null
 
 
 def test_primary_key_ddl() -> None:

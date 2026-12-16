@@ -159,12 +159,10 @@ def _plan_table(
 ) -> TablePlan:
     rows = counts[table.unique_id]
     types = {c.name: resolve_type(table, c, warnings) for c in table.columns}
-    unique_names = {c.name for c in table.columns if c.unique}
-    for group in table.unique_sets:
-        if unique_names.isdisjoint(group):
-            unique_names.add(_pick_unique(table, group, types, rows))
+    unique_names, partitions, keyed = _unique_sets(table, by_id, counts, types, rows)
     columns: list[ColumnPlan] = []
-    for index, col in enumerate(table.columns):
+    for index, spec in enumerate(table.columns):
+        col = replace(spec, not_null=True) if spec.name in keyed else spec
         sql_type = types[col.name]
         unique = col.name in unique_names
         accepted = _accepted(table, col, sql_type)
@@ -198,6 +196,7 @@ def _plan_table(
                 unique=unique,
                 fk=fk,
                 accepted=accepted,
+                partition=partitions.get(col.name),
             )
         )
     checks = tuple(c for col in table.columns for c in col.checks) + table.checks
@@ -212,8 +211,50 @@ def _plan_table(
     )
 
 
-def _pick_unique(
-    table: SourceTable, group: tuple[str, ...], types: Mapping[str, SqlType], rows: int
+def _unique_sets(
+    table: SourceTable,
+    by_id: Mapping[str, SourceTable],
+    counts: Mapping[str, int],
+    types: Mapping[str, SqlType],
+    rows: int,
+) -> tuple[set[str], dict[str, tuple[str, ...]], set[str]]:
+    """Make each unique set hold by keying it on one column.
+
+    The key column is numbered within each combination of the set's other columns where its
+    type allows, so the others keep a realistic spread; otherwise it is made unique outright.
+    Key columns are NOT NULL because unique_combination_of_columns groups NULLs together.
+    """
+    unique_names = {c.name for c in table.columns if c.unique}
+    partitions: dict[str, tuple[str, ...]] = {}
+    keyed: set[str] = set()
+    for group in table.unique_sets:
+        whole = [n for n in group if n in unique_names and n not in partitions]
+        nested = [n for n in group if n in partitions and set(partitions[n]) <= set(group)]
+        if len(whole) > 0 or len(nested) > 0:
+            keyed.add([*whole, *nested][0])
+            continue
+        name = _pick_unique(table, group, by_id=by_id, counts=counts, types=types, rows=rows)
+        keyed.add(name)
+        if name in partitions:
+            del partitions[name]  # keys two sets: make it unique outright
+            continue
+        unique_names.add(name)
+        others = tuple(n for n in group if n != name)
+        # Numbering reads the other columns' generated values, so none may be renumbered too.
+        linked = {name, *others} & {n for k, v in partitions.items() for n in (k, *v)}
+        if types[name].family not in {F.STRING, F.UUID} and len(others) > 0 and len(linked) == 0:
+            partitions[name] = others
+    return unique_names - set(partitions), partitions, keyed
+
+
+def _pick_unique(  # noqa: PLR0913
+    table: SourceTable,
+    group: tuple[str, ...],
+    *,
+    by_id: Mapping[str, SourceTable],
+    counts: Mapping[str, int],
+    types: Mapping[str, SqlType],
+    rows: int,
 ) -> str:
     columns = {c.name: c for c in table.columns}
     for name in group:
@@ -222,6 +263,14 @@ def _pick_unique(
             accepted = _accepted(table, col, types[col.name])
             if _capacity(types[col.name], accepted) >= rows:
                 return col.name
+    for name in group:
+        rel = columns[name].relationship
+        if (
+            rel is not None
+            and rel.parent is not None
+            and counts[by_id[rel.parent].unique_id] >= rows
+        ):
+            return name
     msg = f"{table.key}: no column of unique set {list(group)} can hold {rows} distinct values"
     raise ImpossibleConstraintError(msg)
 
@@ -283,6 +332,7 @@ def _plan_column(  # noqa: PLR0913
     unique: bool,
     fk: ForeignKey | None,
     accepted: tuple[str, ...] | None,
+    partition: tuple[str, ...] | None = None,
 ) -> ColumnPlan:
     not_null = col.not_null or col.primary_key
     if fk is not None:
@@ -299,7 +349,12 @@ def _plan_column(  # noqa: PLR0913
     if not not_null and rate > 0:
         expr = f"CASE WHEN random() < {rate!r} THEN NULL ELSE {expr} END"
     unique_sql, force_sql = None, None
-    if unique:
+    if partition is not None:
+        over = ", ".join(ident(n) for n in partition)
+        pos = f"row_number() OVER (PARTITION BY {over} ORDER BY __rn)"
+        unique_sql = f"CAST({_sequence(sql_type, rows, pos)} AS {sql_type.sql})"
+        label = f"sequence per ({', '.join(partition)})"
+    elif unique:
         unique_sql, force_sql = _unique_sql(col.name, sql_type, rows, fk, accepted)
         if force_sql is None and fk is None and accepted is None:
             label = "sequence"
@@ -335,7 +390,7 @@ def _unique_sql(
         value = f"CASE WHEN {first} THEN {col} ELSE {replacement} END"
         force = f"CASE WHEN {col} IS NULL THEN NULL ELSE {replacement} END"
     else:
-        value = f"CAST({_sequence(sql_type, rows)} AS {sql_type.sql})"
+        value = f"CAST({_sequence(sql_type, rows, pos)} AS {sql_type.sql})"
     return f"CASE WHEN {col} IS NULL THEN NULL ELSE {value} END", force
 
 
@@ -356,23 +411,24 @@ def _suffixed(col: str, sql_type: SqlType, rows: int) -> str:
 
 
 _SEQUENCES = {
-    F.BOOL: "[TRUE, FALSE][__pos]",
-    F.DATE: "current_date - CAST(__pos AS INTEGER)",
+    F.BOOL: "[TRUE, FALSE][{pos}]",
+    F.DATE: "current_date - CAST({pos} AS INTEGER)",
     F.TIMESTAMP: "CAST(date_trunc('second', now()) AS TIMESTAMP)"
-    " - to_seconds(CAST(__pos AS BIGINT))",
-    F.TIME: "TIME '00:00:00' + to_seconds(CAST(__pos AS BIGINT))",
-    F.JSON: "to_json(__pos)",
-    F.BLOB: "CAST(CAST(__pos AS VARCHAR) AS BLOB)",
-    F.INTERVAL: "to_seconds(CAST(__pos AS BIGINT))",
+    " - to_seconds(CAST({pos} AS BIGINT))",
+    F.TIME: "TIME '00:00:00' + to_seconds(CAST({pos} AS BIGINT))",
+    F.JSON: "to_json({pos})",
+    F.BLOB: "CAST(CAST({pos} AS VARCHAR) AS BLOB)",
+    F.INTERVAL: "to_seconds(CAST({pos} AS BIGINT))",
 }
 
 
-def _sequence(sql_type: SqlType, rows: int) -> str:
+def _sequence(sql_type: SqlType, rows: int, pos: str) -> str:
+    """SQL for the `pos`-th (1-based) distinct value of `sql_type`."""
     if sql_type.family == F.INT:
         low, high = sql_type.int_range
-        return "__pos" if rows <= high else f"{low} + __pos - 1"
+        return pos if rows <= high else f"{low} + ({pos}) - 1"
     if sql_type.family == F.DECIMAL:
         scale = sql_type.scale
         digits = sql_type.precision - scale
-        return "__pos" if rows < power(10, digits) else f"__pos / {power(10, scale)}"
-    return _SEQUENCES.get(sql_type.family, "__pos")
+        return pos if rows < power(10, digits) else f"({pos}) / {power(10, scale)}"
+    return _SEQUENCES.get(sql_type.family, "{pos}").format(pos=pos)
