@@ -11,6 +11,7 @@ from dbt_dataset_gen.manifest import (
     SourceTable,
     load_manifest,
     parse_manifest,
+    upstream_name,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "manifests"
@@ -247,3 +248,97 @@ def test_unique_combination_of_columns() -> None:
     tables, warnings = parse_manifest(manifest, ["models/staging"])
     assert tables[0].unique_sets == (("A", "b"), ("b", "c"))
     assert [str(w) for w in warnings] == ["t3: this test is not guaranteed"]
+
+
+@pytest.mark.parametrize(
+    ("code", "upstream"),
+    [
+        ("select customer_id, name from x", "customer_id"),
+        ("select id as customer_id from x", "id"),
+        ("select\n    c.id as customer_id,\n    name\nfrom x", "id"),
+        ("select a, cast(id as decimal(10, 2)) as customer_id from x", "id"),
+        ("select id::bigint AS Customer_ID from x", "id"),
+        ('select "id" as "customer_id" from x', None),
+        ("select lower(id) as customer_id from x", None),
+        ("select a + id as customer_id from x", None),
+    ],
+)
+def test_upstream_name(code: str, upstream: str | None) -> None:
+    assert upstream_name(code, "customer_id") == upstream
+
+
+def _model(code: str, *parents: str) -> Json:
+    return {"resource_type": "model", "raw_code": code, "depends_on": {"nodes": list(parents)}}
+
+
+def _model_test(name: str, model: str, column: str | None, **kwargs: object) -> Json:
+    return {
+        "resource_type": "test",
+        "attached_node": model,
+        "column_name": column,
+        "depends_on": {
+            "nodes": [n for n in (kwargs.pop("parent_model", None), model) if n is not None]
+        },
+        "test_metadata": {"name": name, "kwargs": kwargs},
+    }
+
+
+def test_model_tests_trace_to_sources() -> None:
+    columns: dict[str, object] = {
+        "id": {"name": "id", "data_type": "int"},
+        "kind": {"name": "kind", "data_type": "varchar"},
+    }
+    sources = {
+        "source.p.s.t": _source(columns),
+        "source.p.s.u": _source(name="u"),
+        "source.p.other.v": _source(name="v", original_file_path="models/other.yml"),
+    }
+    stg_t = "model.p.stg_t"
+    stg_u = "model.p.stg_u"
+    nodes: dict[str, object] = {
+        stg_t: _model("select id as t_key, kind, upper(kind) as loud from x", "source.p.s.t"),
+        "model.p.int_t": _model("select * from x", stg_t),
+        stg_u: _model("select t_id from x", "source.p.s.u"),
+        "model.p.joined": _model("select 1", stg_t, stg_u),
+        "model.p.stg_v": _model("select a from x", "source.p.other.v"),
+        "model.p.from_seed": _model("select a from x", "seed.p.s"),
+        "n1": _model_test("unique", "model.p.int_t", "t_key"),
+        "n2": _model_test("accepted_values", stg_t, "kind", values=["a"]),
+        "n3": _model_test("not_null", stg_t, "loud"),
+        "n4": _model_test(
+            "relationships", stg_u, "t_id", to="ref('stg_t')", field="t_key", parent_model=stg_t
+        ),
+        "n5": _model_test("relationships", stg_t, "kind", to="ref('stg_t')", field="kind"),
+        "n6": _model_test(
+            "relationships",
+            stg_u,
+            "z",
+            to="ref('joined')",
+            field="x",
+            parent_model="model.p.joined",
+        ),
+        "n7": _model_test(
+            "unique_combination_of_columns", stg_t, None, combination_of_columns=["t_key", "kind"]
+        ),
+        "n8": _model_test(
+            "unique_combination_of_columns", stg_t, None, combination_of_columns=["loud"]
+        ),
+        "n9": _model_test("unique", "model.p.joined", "x"),
+        "n10": _model_test("unique", "model.p.stg_v", "a"),
+        "n11": _model_test("unique", "model.p.from_seed", "a"),
+        "n12": _model_test("unique", "model.p.stg_x", "a"),
+    }
+    tables, warnings = parse_manifest({"sources": sources, "nodes": nodes}, ["models/staging"])
+    by_name = {t.name: t for t in tables}
+    t_cols = {c.name: c for c in by_name["t"].columns}
+    u_cols = {c.name: c for c in by_name["u"].columns}
+    assert t_cols["id"].unique
+    assert t_cols["kind"].accepted_values == ("a",)
+    assert t_cols["kind"].relationship == Relationship("source('s', 't')", "kind", "source.p.s.t")
+    assert u_cols["t_id"].relationship == Relationship("source('s', 't')", "id", "source.p.s.t")
+    assert u_cols["z"].relationship == Relationship("ref('joined')", "x", None)
+    assert by_name["t"].unique_sets == (("id", "kind"),)
+    assert [str(w) for w in warnings] == [
+        "n3: model.p.stg_t.loud is computed, not passed through from source.p.s.t",
+        "n8: cannot trace columns to source.p.s.t",
+    ]

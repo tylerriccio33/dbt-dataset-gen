@@ -6,7 +6,8 @@ under `models/staging`, and writes one table per source using the DuckDB
 [fakeit](https://github.com/tobilg/duckdb-fakeit) extension.
 
 At least, the data satisfies the metadata: types, `varchar(n)`/`char(n)` lengths, nullability,
-the `not_null`, `unique`, `accepted_values` and `relationships` tests, and contract constraints
+the `not_null`, `unique`, `accepted_values`, `relationships` and `unique_combination_of_columns`
+tests on sources and staging models, and contract constraints
 (`not_null`, `unique`, `primary_key`, `foreign_key`, `check` as best effort). At most, it looks
 real: column names pick fakeit generators (`email`, `phone_number`, `card_number`, `city`, ...).
 
@@ -42,3 +43,5 @@ report = generate(".", "test.duckdb", rows=500, rows_per_table={"shop.orders": 2
   was compiled for.
 - Columns without `data_type` get a type guessed from the name and an `UntypedColumnWarning`.
 - Self-referencing or cyclic relationships between sources are not supported.
+- Tests on models are applied to their source when the model has one parent and the column
+  passes through unchanged (`col`, `col as alias`, `cast(col as ...) as alias`, `col::type`).
