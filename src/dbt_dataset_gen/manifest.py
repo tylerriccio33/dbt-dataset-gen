@@ -83,18 +83,32 @@ def parse_manifest(
 ) -> tuple[list[SourceTable], list[DatasetGenWarning]]:
     sources = {k: _obj(v, k) for k, v in _obj(manifest.get("sources"), "sources").items()}
     index = {(_str(s, "source_name"), _str(s, "name")): uid for uid, s in sources.items()}
-    prefixes = tuple(source_paths)
+    prefixes = [_normalize(p) for p in source_paths]
     selected = {
         uid: _Builder(uid, node, index)
         for uid, node in sources.items()
-        if _str(node, "original_file_path").startswith(prefixes)
+        if _under(_normalize(_str(node, "original_file_path")), prefixes)
     }
+    if len(selected) == 0:
+        found = sorted({_normalize(_str(s, "original_file_path")) for s in sources.values()})
+        msg = f"no sources found under {list(source_paths)}; source files in manifest: {found}"
+        raise ManifestError(msg)
     warnings: list[DatasetGenWarning] = []
     for uid, raw in _obj(manifest.get("nodes", {}), "nodes").items():
         node = _obj(raw, uid)
         if node.get("resource_type") == "test":
             _apply_test(uid, node, selected, index, warnings)
     return [b.build() for b in selected.values()], warnings
+
+
+def _normalize(path: str) -> str:
+    # dbt on Windows writes original_file_path with backslashes.
+    parts = [p for p in path.replace("\\", "/").split("/") if p not in {"", "."}]
+    return "/".join(parts)
+
+
+def _under(path: str, prefixes: Sequence[str]) -> bool:
+    return any(p in {"", path} or path.startswith(f"{p}/") for p in prefixes)
 
 
 def resolve_to(to: str, index: SourceIndex) -> str | None:

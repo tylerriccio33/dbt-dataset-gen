@@ -182,9 +182,34 @@ def test_test_discovery_fallbacks() -> None:
     assert [str(w) for w in warnings] == ["t4: test has no column"]
 
 
-def test_unselected_paths() -> None:
-    tables, _ = parse_manifest({"sources": {"x": _source()}}, ["models/marts"])
-    assert tables == []
+def test_empty_selection_fails() -> None:
+    with pytest.raises(ManifestError, match=r"no sources found under \['models/marts'\]"):
+        _ = parse_manifest({"sources": {"x": _source()}}, ["models/marts"])
+
+
+@pytest.mark.parametrize(
+    ("file_path", "source_path"),
+    [
+        ("models\\staging\\shop\\_sources.yml", "models/staging"),
+        ("models/staging/_sources.yml", "models\\staging\\"),
+        ("models/staging/_sources.yml", "./models/staging/"),
+        ("models/staging/_sources.yml", "models/staging/_sources.yml"),
+        ("models/staging/_sources.yml", "."),
+    ],
+)
+def test_path_matching(file_path: str, source_path: str) -> None:
+    source = _source(original_file_path=file_path)
+    tables, _ = parse_manifest({"sources": {"x": source}}, [source_path])
+    assert [t.name for t in tables] == ["t"]
+
+
+def test_path_matching_respects_directory_boundaries() -> None:
+    sources = {
+        "x": _source(original_file_path="models/staging_old/s.yml"),
+        "y": _source(name="u", original_file_path="models/staging/s.yml"),
+    }
+    tables, _ = parse_manifest({"sources": sources}, ["models/staging"])
+    assert [t.name for t in tables] == ["u"]
 
 
 @pytest.mark.parametrize(
