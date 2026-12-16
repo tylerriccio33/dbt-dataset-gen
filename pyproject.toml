@@ -1,0 +1,78 @@
+[project]
+name = "dbt-dataset-gen"
+version = "0.1.0"
+description = "Generate realistic fake data for dbt sources with DuckDB and fakeit."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Tyler Riccio" }]
+requires-python = ">=3.12"
+# The community fakeit build is tied to the exact DuckDB version it was compiled against
+# (unstable C API); as of writing only v2.0.0 loads.
+dependencies = ["duckdb==2.0.0"]
+
+[build-system]
+requires = ["uv_build>=0.12.2,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "dbt-core>=1.10",
+    "dbt-duckdb>=1.9",
+    "hypothesis>=6.100",
+    "pre-commit>=4.0",
+    "pyrefly>=0.40",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.9",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D203",   # conflicts with D211
+    "D213",   # conflicts with D212
+    "COM812", # conflicts with the formatter
+    "ISC001", # conflicts with the formatter
+    "CPY001", # no per-file copyright headers
+    "S608",   # building SQL is the point; identifiers and literals go through sql.py quoting
+    "D100",   # docstrings only on the public API
+    "D104",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# internal modules: docstrings only on the public API (api, cli, errors)
+"src/dbt_dataset_gen/{fakeit,manifest,planner,semantics,sql,types,validate}.py" = ["D1"]
+"tests/**" = ["S101", "D", "PLR2004", "S603", "PLR0913", "PLR0917", "FBT001"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.pytest.ini_options]
+addopts = [
+    "--cov=dbt_dataset_gen",
+    "--cov-branch",
+    "--cov-report=term-missing",
+    "--cov-fail-under=100",
+    "--strict-markers",
+]
+testpaths = ["tests"]
+markers = [
+    "integration: runs dbt against the sample project",
+    "network: needs network access to install the fakeit extension",
+]
+
+[tool.coverage.report]
+exclude_also = ["if TYPE_CHECKING:"]
+
+[tool.pyrefly]
+project-includes = ["src", "tests"]
+project-excludes = ["tests/fixtures/**"]
+search-path = [".", "src"]
+preset = "all"
+check-unannotated-defs = true
+infer-with-first-use = false
