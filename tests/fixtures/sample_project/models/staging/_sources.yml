@@ -39,7 +39,7 @@ sources:
                     values: ["bronze", "silver", "gold"]
           - name: is_active
           - name: signup_at
-            data_type: timestamp
+            data_type: timestamp_ntz(6)
           - name: notes
 
       - name: addresses
