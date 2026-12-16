@@ -10,6 +10,9 @@ requires-python = ">=3.12"
 # (unstable C API); as of writing only v2.0.0 loads.
 dependencies = ["duckdb==2.0.0"]
 
+[project.scripts]
+dbt-dataset-gen = "dbt_dataset_gen.cli:main"
+
 [build-system]
 requires = ["uv_build>=0.12.2,<0.13.0"]
 build-backend = "uv_build"
