@@ -74,12 +74,15 @@ _FLOATS = {
     "FLOAT64": "DOUBLE",
     "DOUBLE": "DOUBLE",
     "DOUBLE PRECISION": "DOUBLE",
+    "DECFLOAT": "DOUBLE",
 }
 _STRINGS = {
     "VARCHAR",
     "CHARACTER VARYING",
     "CHAR VARYING",
     "NVARCHAR",
+    "NVARCHAR2",
+    "NCHAR VARYING",
     "VARCHAR2",
     "TEXT",
     "STRING",
@@ -97,17 +100,21 @@ _SIMPLE: dict[str, SqlType] = {
     "TIMESTAMP": SqlType(Family.TIMESTAMP, "TIMESTAMP"),
     "DATETIME": SqlType(Family.TIMESTAMP, "TIMESTAMP"),
     "TIMESTAMP_NTZ": SqlType(Family.TIMESTAMP, "TIMESTAMP"),
+    "TIMESTAMPNTZ": SqlType(Family.TIMESTAMP, "TIMESTAMP"),
     "TIMESTAMP_S": SqlType(Family.TIMESTAMP, "TIMESTAMP_S"),
     "TIMESTAMP_MS": SqlType(Family.TIMESTAMP, "TIMESTAMP_MS"),
     "TIMESTAMP_NS": SqlType(Family.TIMESTAMP, "TIMESTAMP_NS"),
     "TIMESTAMPTZ": SqlType(Family.TIMESTAMP, "TIMESTAMPTZ"),
     "TIMESTAMP_TZ": SqlType(Family.TIMESTAMP, "TIMESTAMPTZ"),
     "TIMESTAMP_LTZ": SqlType(Family.TIMESTAMP, "TIMESTAMPTZ"),
+    "TIMESTAMPLTZ": SqlType(Family.TIMESTAMP, "TIMESTAMPTZ"),
     "UUID": SqlType(Family.UUID, "UUID"),
     "GUID": SqlType(Family.UUID, "UUID"),
     "JSON": SqlType(Family.JSON, "JSON"),
     "VARIANT": SqlType(Family.JSON, "JSON"),
     "OBJECT": SqlType(Family.JSON, "JSON"),
+    "ARRAY": SqlType(Family.JSON, "JSON"),
+    "MAP": SqlType(Family.JSON, "JSON"),
     "BLOB": SqlType(Family.BLOB, "BLOB"),
     "BYTEA": SqlType(Family.BLOB, "BLOB"),
     "BINARY": SqlType(Family.BLOB, "BLOB"),
@@ -115,17 +122,34 @@ _SIMPLE: dict[str, SqlType] = {
     "BYTES": SqlType(Family.BLOB, "BLOB"),
     "INTERVAL": SqlType(Family.INTERVAL, "INTERVAL"),
 }
+# Types that take a fractional-seconds precision, e.g. Snowflake TIMESTAMP_NTZ(6).
+_PRECISION_TYPES = {
+    "TIME",
+    "TIMETZ",
+    "DATETIME",
+    "TIMESTAMP",
+    "TIMESTAMPTZ",
+    "TIMESTAMP_NTZ",
+    "TIMESTAMPNTZ",
+    "TIMESTAMP_TZ",
+    "TIMESTAMP_LTZ",
+    "TIMESTAMPLTZ",
+}
+_MAX_FRACTION_DIGITS = 9
+_SEMI_STRUCTURED = re.compile(r"(?:ARRAY|OBJECT|MAP)\(.*\)")
 _MAX_PRECISION = 38
 _PATTERN = re.compile(
     r"(?P<base>[A-Z][A-Z0-9_]*(?: [A-Z][A-Z0-9_]*)*?)"
     r" ?(?:\((?P<args>[^()]*)\))?"
-    r"(?P<tz> WITH TIME ZONE| WITHOUT TIME ZONE)?"
+    r"(?P<tz> WITH TIME ZONE| WITH LOCAL TIME ZONE| WITHOUT TIME ZONE)?"
 )
 
 
 def parse_type(raw: str) -> SqlType | None:
     """Parse a warehouse type string; None if it is not understood."""
     text = " ".join(raw.upper().replace("(", " (").split()).replace(" (", "(")
+    if _SEMI_STRUCTURED.fullmatch(text) is not None:
+        return _SIMPLE["JSON"]
     match = _PATTERN.fullmatch(text)
     if match is None:
         return None
@@ -136,13 +160,15 @@ def parse_type(raw: str) -> SqlType | None:
     if not all(a.isdigit() for a in args):
         return VARCHAR if base in _STRINGS and args == ["MAX"] else None
     nums = [int(a) for a in args]
-    if tz is not None:
-        if base not in {"TIMESTAMP", "TIME"} or len(nums) > 1:
-            return None
-        if tz == " WITHOUT TIME ZONE":
-            return _SIMPLE[base]
-        return _SIMPLE[base + "TZ"]
-    return _parse_base(base, nums)
+    return _parse_base(base, nums) if tz is None else _with_tz(base, nums, tz)
+
+
+def _with_tz(base: str, nums: list[int], tz: str) -> SqlType | None:
+    if base not in {"TIMESTAMP", "TIME"} or len(nums) > 1:
+        return None
+    if tz == " WITHOUT TIME ZONE":
+        return _SIMPLE[base]
+    return _SIMPLE[base + "TZ"]
 
 
 def _parse_base(base: str, nums: list[int]) -> SqlType | None:  # noqa: PLR0911
@@ -154,7 +180,10 @@ def _parse_base(base: str, nums: list[int]) -> SqlType | None:  # noqa: PLR0911
         return SqlType(Family.STRING, f"VARCHAR({nums[0]})", nums[0], fixed=base in _FIXED_STRINGS)
     if base in _DECIMALS or base in {"NUMBER", "BIGNUMERIC", "BIGDECIMAL"}:
         return _decimal(base, nums)
-    if base in {"TIMESTAMP", "DATETIME", "TIME"} and len(nums) == 1:
+    if len(nums) == 1 and (
+        base in {"BINARY", "VARBINARY"}
+        or (base in _PRECISION_TYPES and nums[0] <= _MAX_FRACTION_DIGITS)
+    ):
         return _SIMPLE[base]
     if len(nums) > 0:
         return None
