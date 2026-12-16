@@ -1,5 +1,8 @@
 import os
+from collections.abc import Iterator
 
+import duckdb
+import pytest
 from hypothesis import HealthCheck, settings
 
 settings.register_profile(
@@ -9,3 +12,17 @@ settings.register_profile(
     "ci", max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow]
 )
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
+
+
+@pytest.fixture(scope="session")
+def fakeit_installed() -> None:
+    with duckdb.connect() as conn:
+        _ = conn.execute("INSTALL fakeit FROM community")
+
+
+@pytest.fixture
+def conn(fakeit_installed: None) -> Iterator[duckdb.DuckDBPyConnection]:
+    del fakeit_installed
+    with duckdb.connect() as connection:
+        _ = connection.execute("LOAD fakeit")
+        yield connection
