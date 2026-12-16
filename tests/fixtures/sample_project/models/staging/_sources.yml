@@ -108,6 +108,10 @@ sources:
           - name: created_at
 
       - name: payments
+        data_tests:
+          - unique_combination_of_columns:
+              arguments:
+                combination_of_columns: [order_id, attempt]
         columns:
           - name: payment_id
             data_type: integer
@@ -122,6 +126,8 @@ sources:
                   arguments:
                     to: source('shop', 'orders')
                     field: order_id
+          - name: attempt
+            data_type: smallint
           - name: payment_method
             data_type: varchar(16)
             data_tests:

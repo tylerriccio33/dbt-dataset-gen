@@ -183,7 +183,7 @@ class _Builder:
             else:
                 self.checks.append(expression)
         elif kind in {"primary_key", "unique"} and len(columns) > 1:
-            self.unique_sets.append(tuple(self.column(c).name for c in columns))
+            self.unique_set(columns)
             for name in columns:
                 self.update(name, not_null=kind == "primary_key")
         elif kind == "foreign_key" and len(columns) == 1:
@@ -203,6 +203,9 @@ class _Builder:
                     unique=kind != "not_null",
                     primary_key=kind == "primary_key",
                 )
+
+    def unique_set(self, columns: Sequence[str]) -> None:
+        self.unique_sets.append(tuple(self.column(c).name for c in columns))
 
     def build(self) -> SourceTable:
         return SourceTable(
@@ -238,7 +241,13 @@ def _apply_test(
     column = node.get("column_name")
     if column is None:
         column = kwargs.get("column_name")
-    if name not in SUPPORTED_TESTS or meta.get("namespace") not in {None, "dbt"}:
+    namespace = meta.get("namespace")
+    if name == "unique_combination_of_columns" and namespace in {None, "dbt_utils"}:
+        combination = _list(kwargs.get("combination_of_columns"), f"{uid}.combination_of_columns")
+        selected[owner].unique_set(
+            [_as_str(c, f"{uid}.combination_of_columns") for c in combination]
+        )
+    elif name not in SUPPORTED_TESTS or namespace not in {None, "dbt"}:
         warnings.append(UnsupportedTestWarning(f"{uid}: this test is not guaranteed"))
     elif not isinstance(column, str):
         warnings.append(UnsupportedTestWarning(f"{uid}: test has no column"))
