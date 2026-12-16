@@ -132,7 +132,7 @@ def _test_node(**fields: object) -> Json:
 
 def test_test_discovery_fallbacks() -> None:
     nodes: dict[str, object] = {
-        # owner found from depends_on when kwargs.model is missing; column from kwargs
+        # owner found from depends_on; column from kwargs
         "t1": _test_node(
             test_metadata={"name": "not_null", "kwargs": {"column_name": "a"}}, column_name=None
         ),
@@ -144,7 +144,7 @@ def test_test_discovery_fallbacks() -> None:
         # test on a column without metadata entry is created
         "t3": _test_node(
             column_name="C",
-            test_metadata={"name": "unique", "kwargs": {"model": "source('s','t')"}},
+            test_metadata={"name": "unique", "kwargs": {}},
         ),
         # no column
         "t4": _test_node(test_metadata={"name": "unique", "kwargs": {}}),
@@ -161,6 +161,14 @@ def test_test_discovery_fallbacks() -> None:
             "test_metadata": {"name": "unique"},
             "column_name": "a",
         },
+        # self-referencing relationship: owner is the parent
+        "t7": _test_node(
+            column_name="d",
+            test_metadata={
+                "name": "relationships",
+                "kwargs": {"to": "source('s', 't')", "field": "c"},
+            },
+        ),
         "m": {"resource_type": "model"},
     }
     columns: dict[str, object] = {"c": {"name": "c", "data_type": "int"}}
@@ -170,9 +178,21 @@ def test_test_discovery_fallbacks() -> None:
     assert cols["a"].not_null
     assert cols["b"].relationship == Relationship("ref('m')", "id", None)
     assert cols["c"].unique
+    assert cols["d"].relationship == Relationship("source('s', 't')", "c", "source.p.s.t")
     assert [str(w) for w in warnings] == ["t4: test has no column"]
 
 
 def test_unselected_paths() -> None:
     tables, _ = parse_manifest({"sources": {"x": _source()}}, ["models/marts"])
     assert tables == []
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [{}, {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v11.json"}],
+)
+def test_rejects_unsupported_schema(tmp_path: Path, metadata: Json) -> None:
+    path = tmp_path / "manifest.json"
+    _ = path.write_text(json.dumps({"metadata": metadata, "sources": {}}))
+    with pytest.raises(ManifestError, match="unsupported manifest schema"):
+        _ = load_manifest(path, ["models"])

@@ -11,6 +11,7 @@ import duckdb
 import pytest
 
 from dbt_dataset_gen import generate
+from dbt_dataset_gen.manifest import SUPPORTED_SCHEMA
 
 pytestmark = [pytest.mark.integration, pytest.mark.network]
 
@@ -47,6 +48,7 @@ def _get(value: object, *keys: str) -> object:
 
 def test_manifest_shape_of_source_tests(project: Path) -> None:
     manifest: object = json.loads((project / "target" / "manifest.json").read_text())
+    assert _get(manifest, "metadata", "dbt_schema_version") == SUPPORTED_SCHEMA
     nodes = _get(manifest, "nodes")
     assert isinstance(nodes, dict)
     tests = {
@@ -56,13 +58,16 @@ def test_manifest_shape_of_source_tests(project: Path) -> None:
     }
     assert len(tests) > 0
     for node in tests.values():
-        # dbt does not set attached_node for source tests; the source is in kwargs.model
+        # dbt does not set attached_node for source tests; the source is in depends_on
         assert _get(node, "attached_node") is None
-        assert "source(" in str(_get(node, "test_metadata", "kwargs", "model"))
+        depends = _get(node, "depends_on", "nodes")
+        assert isinstance(depends, list)
+        prefix = "source.sample_shop.shop."
+        assert any(str(n).startswith(prefix) for n in cast("list[object]", depends))
     relationship = next(v for k, v in tests.items() if "source_relationships_" in k)
     kwargs = _get(relationship, "test_metadata", "kwargs")
     assert isinstance(kwargs, dict)
-    assert set(cast("dict[str, object]", kwargs)) == {"column_name", "to", "field", "model"}
+    assert {"column_name", "to", "field"} <= set(cast("dict[str, object]", kwargs))
     assert _get(relationship, "test_metadata", "kwargs", "to") == "source('shop', 'customers')"
 
 

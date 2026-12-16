@@ -7,6 +7,7 @@ from typing import cast
 
 from dbt_dataset_gen.errors import DatasetGenWarning, ManifestError, UnsupportedTestWarning
 
+SUPPORTED_SCHEMA = "https://schemas.getdbt.com/dbt/manifest/v12.json"
 SUPPORTED_TESTS = frozenset({"not_null", "unique", "accepted_values", "relationships"})
 _SOURCE_CALL = re.compile(r"""source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""")
 
@@ -69,7 +70,12 @@ def load_manifest(
     except (OSError, ValueError) as exc:
         msg = f"cannot read manifest {path}: {exc}"
         raise ManifestError(msg) from exc
-    return parse_manifest(_obj(raw, "manifest"), source_paths)
+    manifest = _obj(raw, "manifest")
+    version = _obj(manifest.get("metadata", {}), "metadata").get("dbt_schema_version")
+    if version != SUPPORTED_SCHEMA:
+        msg = f"unsupported manifest schema {version!r}; expected {SUPPORTED_SCHEMA} (dbt 1.8+)"
+        raise ManifestError(msg)
+    return parse_manifest(manifest, source_paths)
 
 
 def parse_manifest(
@@ -211,7 +217,7 @@ def _apply_test(
     kwargs = _obj(meta.get("kwargs", {}), f"{uid}.kwargs")
     to = kwargs.get("to")
     parent = resolve_to(to, index) if isinstance(to, str) else None
-    owner = _owner(node, kwargs, nodes, parent, index)
+    owner = _owner(node, nodes, parent)
     if owner is None or owner not in selected:
         return
     name = meta.get("name")
@@ -233,23 +239,17 @@ def _apply_test(
         selected[owner].update(column, not_null=name == "not_null", unique=name == "unique")
 
 
-def _owner(
-    node: Json,
-    kwargs: Json,
-    nodes: list[str],
-    parent: str | None,
-    index: SourceIndex,
-) -> str | None:
-    # dbt leaves attached_node empty for source tests; the tested source is in kwargs.model.
+def _owner(node: Json, nodes: list[str], parent: str | None) -> str | None:
+    # dbt leaves attached_node null for source tests, so the owner is the depended-on
+    # source that is not the relationship's parent.
     attached = node.get("attached_node")
     if isinstance(attached, str):
         return attached
-    model = kwargs.get("model")
-    owner = resolve_to(model, index) if isinstance(model, str) else None
-    if owner is not None:
-        return owner
-    candidates = [n for n in nodes if n.startswith("source.") and n != parent]
-    return candidates[0] if len(candidates) == 1 else None
+    sources = [n for n in nodes if n.startswith("source.")]
+    candidates = [n for n in sources if n != parent]
+    if len(candidates) == 1:
+        return candidates[0]
+    return parent if candidates == [] and parent in sources else None
 
 
 def _meta(col: Json, where: str) -> ColumnMeta:

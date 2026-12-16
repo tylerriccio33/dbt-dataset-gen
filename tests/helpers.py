@@ -2,6 +2,8 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from dbt_dataset_gen.manifest import SUPPORTED_SCHEMA
+
 type Column = dict[str, object]
 type Test = str | tuple[str, Mapping[str, object]]
 type Spec = tuple[Column, tuple[Test, ...]]
@@ -24,20 +26,19 @@ def column(
     return spec, tests
 
 
-def _test_node(table: str, uid: str, col: str, test: Test) -> dict[str, object]:
+def _test_node(uid: str, col: str, test: Test) -> dict[str, object]:
     name, kwargs = (test, dict[str, object]()) if isinstance(test, str) else test
     depends = [uid]
     if name == "relationships":
         parent = str(kwargs["to"]).split("'")[3]
         depends = [f"source.p.s.{parent}", uid]
-    model = f"{{{{ get_where_subquery(source('s', '{table}')) }}}}"
     return {
         "resource_type": "test",
         "column_name": col,
         "attached_node": None,
         "test_metadata": {
             "name": name,
-            "kwargs": {**kwargs, "column_name": col, "model": model},
+            "kwargs": {**kwargs, "column_name": col},
         },
         "depends_on": {"nodes": depends},
     }
@@ -59,7 +60,15 @@ def write_manifest(path: Path, tables: dict[str, list[Spec]]) -> Path:
         for col, tests in columns:
             for index, test in enumerate(tests):
                 name = str(col["name"])
-                nodes[f"test.p.{table}.{name}.{index}"] = _test_node(table, uid, name, test)
+                nodes[f"test.p.{table}.{name}.{index}"] = _test_node(uid, name, test)
     target = path / "manifest.json"
-    _ = target.write_text(json.dumps({"sources": sources, "nodes": nodes}))
+    _ = target.write_text(
+        json.dumps(
+            {
+                "metadata": {"dbt_schema_version": SUPPORTED_SCHEMA},
+                "sources": sources,
+                "nodes": nodes,
+            }
+        )
+    )
     return target
