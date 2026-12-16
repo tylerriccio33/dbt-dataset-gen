@@ -11,7 +11,7 @@ from dbt_dataset_gen.errors import (
     UntypedColumnWarning,
 )
 from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
-from dbt_dataset_gen.semantics import choose, infer_type
+from dbt_dataset_gen.semantics import choose, infer_type, normalize
 from dbt_dataset_gen.sql import base36, ident, literal, qualified
 from dbt_dataset_gen.types import VARCHAR, Family, SqlType, parse_type, power
 
@@ -52,6 +52,7 @@ class TablePlan:
     checks: tuple[str, ...]
     primary_key: str | None
     unique_sets: tuple[tuple[str, ...], ...]
+    orderings: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
     def target(self) -> str:
@@ -201,14 +202,77 @@ def _plan_table(
         )
     checks = tuple(c for col in table.columns for c in col.checks) + table.checks
     pks = [c.name for c in table.columns if c.primary_key]
+    overridden = {c.name for c in table.columns if c.meta.fakeit is not None}
+    orderings = _orderings(columns, overridden)
+    after = dict(orderings)
+    labelled = tuple(
+        replace(c, generator=f"{c.generator} after ({', '.join(after[c.name])})")
+        if c.name in after
+        else c
+        for c in columns
+    )
     return TablePlan(
         table,
         rows,
-        tuple(columns),
+        labelled,
         checks,
         pks[0] if len(pks) == 1 else None,
         table.unique_sets,
+        orderings,
     )
+
+
+# Lifecycle words, by stage; columns sharing the rest of their name are kept in stage order.
+_STAGES: tuple[dict[str, int], ...] = (
+    {
+        **dict.fromkeys(("start", "begin", "from", "opened"), 0),
+        **dict.fromkeys(("effective", "eff"), 1),
+        **dict.fromkeys(
+            ("end", "until", "to", "expiry", "expiration", "expires", "stop", "finish", "closed"),
+            2,
+        ),
+    },
+    {
+        **dict.fromkeys(("created", "create", "inserted"), 0),
+        **dict.fromkeys(("updated", "modified", "changed"), 1),
+        **dict.fromkeys(("deleted", "removed"), 2),
+    },
+)
+
+
+def _orderings(
+    columns: Sequence[ColumnPlan], overridden: set[str]
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Pair date columns like start_dt/effective_dt/end_dt so later stages never precede earlier.
+
+    Only plainly generated columns are moved; unique, keyed, related and enumerated values are
+    final as generated, so they may only anchor others.
+    """
+    groups: dict[tuple[int, tuple[str, ...], str], list[tuple[int, ColumnPlan]]] = {}
+    for col in columns:
+        if col.sql_type.family not in {F.DATE, F.TIMESTAMP}:
+            continue
+        tokens = normalize(col.name).split("_")
+        for family, stages in enumerate(_STAGES):
+            ranks = [stages[t] for t in tokens if t in stages]
+            if len(ranks) > 0:
+                stem = tuple(t for t in tokens if t not in stages)
+                key = (family, stem, col.sql_type.sql)
+                groups.setdefault(key, []).append((ranks[-1], col))
+                break
+    orderings: list[tuple[int, str, tuple[str, ...]]] = []
+    for members in groups.values():
+        for rank, col in members:
+            movable = (
+                col.unique_sql is None
+                and col.fk is None
+                and col.accepted is None
+                and col.name not in overridden
+            )
+            preds = tuple(c.name for r, c in members if r < rank and c.unique_sql is None)
+            if movable and len(preds) > 0:
+                orderings.append((rank, col.name, preds))
+    return tuple((name, preds) for _, name, preds in sorted(orderings, key=lambda o: o[0]))
 
 
 def _unique_sets(
