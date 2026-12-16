@@ -1,0 +1,16 @@
+name: sample_shop
+version: "1.0.0"
+config-version: 2
+profile: sample_shop
+
+flags:
+  send_anonymous_usage_stats: false
+
+model-paths: ["models"]
+
+models:
+  sample_shop:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

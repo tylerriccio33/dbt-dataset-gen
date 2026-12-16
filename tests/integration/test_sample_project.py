@@ -1,0 +1,114 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+from typing import cast
+
+import duckdb
+import pytest
+
+from dbt_dataset_gen import generate
+
+pytestmark = [pytest.mark.integration, pytest.mark.network]
+
+SAMPLE = Path(__file__).parents[1] / "fixtures" / "sample_project"
+DBT = str(Path(sys.executable).parent / "dbt")
+
+
+def _dbt(project: Path, *args: str, database: Path) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "DBT_PROFILES_DIR": str(project), "DBT_DUCKDB_PATH": str(database)}
+    return subprocess.run(
+        [DBT, *args, "--project-dir", str(project)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+@pytest.fixture(scope="module")
+def project(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    path = tmp_path_factory.mktemp("sample") / "project"
+    _ = shutil.copytree(SAMPLE, path, ignore=shutil.ignore_patterns("target", "logs", "*.duckdb"))
+    parsed = _dbt(path, "parse", database=path / "unused.duckdb")
+    assert parsed.returncode == 0, parsed.stdout
+    return path
+
+
+def _get(value: object, *keys: str) -> object:
+    for key in keys:
+        assert isinstance(value, dict)
+        value = cast("dict[str, object]", value)[key]
+    return value
+
+
+def test_manifest_shape_of_source_tests(project: Path) -> None:
+    manifest: object = json.loads((project / "target" / "manifest.json").read_text())
+    nodes = _get(manifest, "nodes")
+    assert isinstance(nodes, dict)
+    tests = {
+        k: v
+        for k, v in cast("dict[str, object]", nodes).items()
+        if k.startswith("test.sample_shop.source_")
+    }
+    assert len(tests) > 0
+    for node in tests.values():
+        # dbt does not set attached_node for source tests; the source is in kwargs.model
+        assert _get(node, "attached_node") is None
+        assert "source(" in str(_get(node, "test_metadata", "kwargs", "model"))
+    relationship = next(v for k, v in tests.items() if "source_relationships_" in k)
+    kwargs = _get(relationship, "test_metadata", "kwargs")
+    assert isinstance(kwargs, dict)
+    assert set(cast("dict[str, object]", kwargs)) == {"column_name", "to", "field", "model"}
+    assert _get(relationship, "test_metadata", "kwargs", "to") == "source('shop', 'customers')"
+
+
+def _build(project: Path, database: Path) -> None:
+    built = _dbt(project, "build", database=database)
+    assert built.returncode == 0, built.stdout
+    assert "ERROR=0" in built.stdout
+    assert "WARN=0" in built.stdout
+
+
+def test_generate_then_dbt_build(project: Path) -> None:
+    database = project / "test.duckdb"
+    with warnings.catch_warnings(record=True):
+        report = generate(project, database, rows=300)
+    assert set(report.tables) == {
+        "shop.customers",
+        "shop.addresses",
+        "shop.orders",
+        "shop.payments",
+    }
+    assert report.generators["shop.customers.email"] == "fakeit_contact_email"
+    assert (
+        report.generators["shop.payments.card_number"] == "fakeit_payment_credit_card_luhn_number"
+    )
+    _build(project, database)
+
+
+def _extension() -> Path:
+    with duckdb.connect() as probe:
+        _ = probe.execute("INSTALL fakeit FROM community")
+        path: object = probe.execute(
+            "SELECT install_path FROM duckdb_extensions() WHERE extension_name = 'fakeit'"
+        ).fetchall()[0][0]
+    return Path(str(path))
+
+
+def test_connection_target(project: Path) -> None:
+    database = project / "conn.duckdb"
+    with duckdb.connect(str(database)) as conn, warnings.catch_warnings(record=True):
+        report = generate(project, conn, rows=50)
+        assert report.tables["shop.orders"] == 50
+    _build(project, database)
+
+
+def test_local_extension_file(project: Path) -> None:
+    database = project / "local.duckdb"
+    with warnings.catch_warnings(record=True):
+        _ = generate(project, database, rows=20, extension_path=_extension())
+    _build(project, database)

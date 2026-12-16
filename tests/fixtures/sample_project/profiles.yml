@@ -1,0 +1,7 @@
+sample_shop:
+  target: test
+  outputs:
+    test:
+      type: duckdb
+      path: "{{ env_var('DBT_DUCKDB_PATH', 'test.duckdb') }}"
+      threads: 1

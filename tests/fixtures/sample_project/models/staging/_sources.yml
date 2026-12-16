@@ -1,0 +1,137 @@
+version: 2
+
+sources:
+  - name: shop
+    schema: raw
+    tables:
+      - name: customers
+        columns:
+          - name: customer_id
+            data_type: integer
+            constraints:
+              - type: primary_key
+            data_tests:
+              - unique
+              - not_null
+          - name: first_name
+            data_type: varchar(40)
+            data_tests:
+              - not_null
+          - name: last_name
+            data_type: varchar(40)
+          - name: email
+            data_type: varchar(120)
+            constraints:
+              - type: unique
+            data_tests:
+              - not_null
+          - name: phone_number
+            data_type: varchar(20)
+          - name: state
+            data_type: char(2)
+          - name: country_code
+            data_type: varchar(3)
+          - name: loyalty_tier
+            data_type: varchar(10)
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["bronze", "silver", "gold"]
+          - name: is_active
+          - name: signup_at
+            data_type: timestamp
+          - name: notes
+
+      - name: addresses
+        columns:
+          - name: address_id
+            data_type: bigint
+            data_tests:
+              - unique
+              - not_null
+          - name: customer_id
+            data_type: integer
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('shop', 'customers')
+                    field: customer_id
+          - name: street_address
+            data_type: varchar(200)
+          - name: city
+            data_type: varchar(80)
+          - name: zip_code
+            data_type: varchar(10)
+          - name: latitude
+            data_type: double
+          - name: longitude
+            data_type: double
+
+      - name: orders
+        columns:
+          - name: order_id
+            data_type: uuid
+            data_tests:
+              - unique
+              - not_null
+          - name: customer_id
+            data_type: integer
+            constraints:
+              - type: not_null
+              - type: foreign_key
+                to: source('shop', 'customers')
+                to_columns: [customer_id]
+          - name: shipping_address_id
+            data_type: bigint
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('shop', 'addresses')
+                    field: address_id
+          - name: status
+            data_type: varchar(12)
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["placed", "shipped", "completed", "returned"]
+          - name: order_date
+            data_type: date
+          - name: amount
+            data_type: decimal(10, 2)
+            constraints:
+              - type: check
+                expression: "amount >= 0"
+          - name: currency
+            data_type: char(3)
+          - name: created_at
+
+      - name: payments
+        columns:
+          - name: payment_id
+            data_type: integer
+            data_tests:
+              - unique
+              - not_null
+          - name: order_id
+            data_type: uuid
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('shop', 'orders')
+                    field: order_id
+          - name: payment_method
+            data_type: varchar(16)
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["credit_card", "paypal", "bank_transfer", "gift_card"]
+          - name: card_number
+            data_type: varchar(19)
+          - name: card_type
+            data_type: varchar(30)
+          - name: ip_address
+            data_type: varchar(15)
+          - name: amount
