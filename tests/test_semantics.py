@@ -54,6 +54,21 @@ def _type(raw: str) -> SqlType:
         ("status_code", "integer", "fakeit_status_code_general"),
         ("quantity", "integer", "random_count"),
         ("mystery", "varchar", "fakeit_words_word"),
+        ("login_cnt", "integer", "random_count"),
+        ("day_cnt", "integer", "random_count"),
+        ("n_orders", "bigint", "random_count"),
+        ("num_items", "integer", "random_count"),
+        ("product_cat", "varchar", "fakeit_words_word"),
+        ("cat", "varchar", "fakeit_words_word"),
+        ("cat_breed", "varchar", "fakeit_animal_cat"),
+        ("last_updated_by", "varchar", "fakeit_name_full"),
+        ("last_updated_by_nm", "varchar", "fakeit_name_full"),
+        ("approved_by", "varchar", "fakeit_name_full"),
+        ("sort_by", "varchar", "fakeit_words_word"),
+        ("first_nm", "varchar", "fakeit_name_first"),
+        ("customer_nm", "varchar(80)", "fakeit_name_full"),
+        ("comment_txt", "varchar", "fakeit_words_paragraph"),
+        ("effective_dt", "date", "fakeit_datetime_date"),
     ],
 )
 def test_name_to_generator(name: str, data_type: str, generator: str) -> None:
@@ -76,6 +91,8 @@ def test_ranged_and_override() -> None:
 def test_normalize() -> None:
     assert normalize("CustomerID") == "customer_id"
     assert normalize("  billing--Address__line1 ") == "billing_address_line1"
+    assert normalize("LAST_UPDATED_BY_NM") == "last_updated_by_name"
+    assert normalize("cat_breed") == "cat_breed"
 
 
 @pytest.mark.parametrize(
@@ -89,6 +106,16 @@ def test_normalize() -> None:
         ("lng", "DOUBLE"),
         ("total_amount", "DECIMAL(18,2)"),
         ("notes", "VARCHAR"),
+        ("login_cnt", "INTEGER"),
+        ("n_orders", "INTEGER"),
+        ("num_items", "INTEGER"),
+        ("last_updated_by", "VARCHAR"),
+        ("last_updated_by_nm", "VARCHAR"),
+        ("updated_by_id", "BIGINT"),
+        ("product_nm", "VARCHAR"),
+        ("comment_txt", "VARCHAR"),
+        ("product_cat", "VARCHAR"),
+        ("effective_dt", "DATE"),
     ],
 )
 def test_infer_type(name: str, sql: str) -> None:

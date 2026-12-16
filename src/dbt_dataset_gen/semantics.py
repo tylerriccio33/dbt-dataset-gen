@@ -90,6 +90,7 @@ PRICE = Generator(
     1000,
     ("fakeit_currency_price",),
 )
+COUNT = native("random_count", "1 + floor(random() * 20)", max_abs=20)
 RECENT_TIMESTAMP = native(
     "random_timestamp",
     "CAST(date_trunc('second', now()) AS TIMESTAMP)"
@@ -129,6 +130,10 @@ RULES: tuple[Rule, ...] = (
     _rule(
         ("user_agent", "useragent", "ua"),
         pick("user_agent_chrome", "user_agent_firefox", "user_agent_safari", "user_agent_opera"),
+    ),
+    _rule(
+        re.compile(r"ed_by(?:_name)?$|(?:^|_)(?:creator|editor|modifier|approver)(?:_|$)"),
+        fake("name_full"),
     ),
     _rule(("email", "e_mail", "mail"), fake("contact_email")),
     _rule(
@@ -171,6 +176,7 @@ RULES: tuple[Rule, ...] = (
         fake("name_first"),
     ),
     _rule(("last_name", "lastname", "surname", "family_name", "lname"), fake("name_last")),
+    _rule(re.compile(r"_count$|^(?:n|num)_"), COUNT, families=NUMERIC - STR),
     # date parts
     _rule(("year", "yr"), fake("datetime_year", 9999), families=NUMERIC),
     _rule(("month",), fake("datetime_month", 12), families=NUMERIC),
@@ -277,7 +283,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(("pet_name", "pet"), fake("animal_pet_name")),
     _rule(("farm_animal", "livestock", "farm"), fake("animal_farm")),
-    _rule(("cat_breed", "cat"), fake("animal_cat")),
+    _rule(("cat_breed", "kitten"), fake("animal_cat")),
     _rule(("dog_breed", "dog", "breed"), fake("animal_dog")),
     _rule(("animal", "species", "creature"), fake("animal_animal")),
     _rule(("beer_style", "style"), fake("beer_style")),
@@ -340,11 +346,7 @@ RULES: tuple[Rule, ...] = (
         re.compile(r"(?:^|_)(?:timestamp|datetime|ts|created|updated)(?:_|$)|_at$"),
         RECENT_TIMESTAMP,
     ),
-    _rule(
-        ("quantity", "qty", "count", "units", "num", "items"),
-        native("random_count", "1 + floor(random() * 20)", max_abs=20),
-        families=NUMERIC - STR,
-    ),
+    _rule(("quantity", "qty", "count", "units", "num", "items"), COUNT, families=NUMERIC - STR),
     _rule(
         ("age",),
         native("random_age", "18 + floor(random() * 72)", max_abs=89),
@@ -360,13 +362,23 @@ RULES: tuple[Rule, ...] = (
 )
 
 
+# Warehouse abbreviations, expanded before matching. `cat` is a category, not the animal.
+_ABBREVIATIONS = {"nm": "name", "txt": "text", "cat": "category", "cnt": "count", "dt": "date"}
+
+
 def normalize(name: str) -> str:
     snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
-    return "_".join(t for t in re.split(r"[^a-z0-9]+", snake.lower()) if t != "")
+    tokens = [t for t in re.split(r"[^a-z0-9]+", snake.lower()) if t != ""]
+    return "_".join(
+        t if tokens[i + 1 : i + 2] == ["breed"] else _ABBREVIATIONS.get(t, t)
+        for i, t in enumerate(tokens)
+    )
 
 
 _GUESSES: tuple[tuple[str, SqlType], ...] = (
     (r"(^|_)id$", SqlType(F.INT, "BIGINT", bits=64)),
+    (r"(_name|_text|_category|ed_by)$", VARCHAR),
+    (r"(_count|^(n|num)_.+)$", SqlType(F.INT, "INTEGER", bits=32)),
     (r"(_at|_ts|timestamp)$", SqlType(F.TIMESTAMP, "TIMESTAMP")),
     (r"(^|_)date$", SqlType(F.DATE, "DATE")),
     (r"^(is|has)_", SqlType(F.BOOL, "BOOLEAN")),
