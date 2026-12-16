@@ -84,11 +84,6 @@ sources:
                 to_columns: [customer_id]
           - name: shipping_address_id
             data_type: bigint
-            data_tests:
-              - relationships:
-                  arguments:
-                    to: source('shop', 'addresses')
-                    field: address_id
           - name: status
             data_type: varchar(12)
             data_tests:

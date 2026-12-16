@@ -5,6 +5,12 @@ models:
     columns:
       - name: customer_id
         data_tests: [unique, not_null]
+      - name: last_name
+        data_tests: [not_null]
+  - name: stg_addresses
+    columns:
+      - name: address_key
+        data_tests: [unique]
   - name: stg_orders
     columns:
       - name: order_id
@@ -15,6 +21,12 @@ models:
               arguments:
                 to: ref('stg_customers')
                 field: customer_id
+      - name: shipping_address_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_addresses')
+                field: address_key
   - name: stg_payments
     columns:
       - name: order_id

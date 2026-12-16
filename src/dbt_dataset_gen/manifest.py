@@ -93,12 +93,13 @@ def parse_manifest(
         found = sorted({_normalize(_str(s, "original_file_path")) for s in sources.values()})
         msg = f"no sources found under {list(source_paths)}; source files in manifest: {found}"
         raise ManifestError(msg)
-    warnings: list[DatasetGenWarning] = []
-    for uid, raw in _obj(manifest.get("nodes", {}), "nodes").items():
-        node = _obj(raw, uid)
+    nodes = {uid: _obj(raw, uid) for uid, raw in _obj(manifest.get("nodes", {}), "nodes").items()}
+    models = {uid: n for uid, n in nodes.items() if n.get("resource_type") == "model"}
+    ctx = _Context(selected, index, sources, _Lineage(models), [])
+    for uid, node in nodes.items():
         if node.get("resource_type") == "test":
-            _apply_test(uid, node, selected, index, warnings)
-    return [b.build() for b in selected.values()], warnings
+            _apply_test(uid, node, ctx)
+    return [b.build() for b in selected.values()], ctx.warnings
 
 
 def _normalize(path: str) -> str:
@@ -220,23 +221,81 @@ class _Builder:
         )
 
 
-def _apply_test(
-    uid: str,
-    node: Json,
-    selected: Mapping[str, _Builder],
-    index: SourceIndex,
-    warnings: list[DatasetGenWarning],
-) -> None:
+_FLAGS = re.IGNORECASE | re.MULTILINE
+# A bare, qualified, CAST or :: column as the whole select expression.
+_EXPRESSION = (
+    r"(?:cast\(\s*(?:\w+\.)?(\w+)\s+as\s+[\w\s,()]*?\)"
+    r"|(?:\w+\.)?(\w+)(?:::[\w\s,()]+?)?)"
+)
+
+
+def upstream_name(code: str, column: str) -> str | None:
+    """The upstream column a model column passes through, or None if it is computed."""
+    col = rf'"?{re.escape(column)}"?'
+    alias = re.search(
+        rf"(?:^|,|\bselect\b)\s*{_EXPRESSION}\s+as\s+{col}\s*(?:,|$|\bfrom\b)", code, _FLAGS
+    )
+    if alias is not None:
+        cast_column: str | None = alias.group(1)
+        bare: str = alias.group(2) if cast_column is None else cast_column
+        return bare
+    if re.search(rf"(?<!\w)as\s+{col}(?!\w)", code, _FLAGS) is not None:
+        return None
+    return column
+
+
+class _Lineage:
+    """Traces model columns back to source columns through single-parent models."""
+
+    def __init__(self, models: Mapping[str, Json]) -> None:
+        self.models = models
+
+    def _parent(self, uid: str) -> str | None:
+        depends = _obj(self.models[uid].get("depends_on", {}), f"{uid}.depends_on")
+        parents = _list(depends.get("nodes", []), f"{uid}.depends_on.nodes")
+        return _as_str(parents[0], f"{uid}.depends_on") if len(parents) == 1 else None
+
+    def root(self, uid: str) -> str | None:
+        while uid in self.models:
+            parent = self._parent(uid)
+            if parent is None:
+                return None
+            uid = parent
+        return uid if uid.startswith("source.") else None
+
+    def trace(self, uid: str, column: str) -> tuple[str, str] | None:
+        while uid in self.models:
+            code = _as_str(self.models[uid].get("raw_code", ""), f"{uid}.raw_code")
+            upstream = upstream_name(code, column)
+            parent = self._parent(uid)
+            if upstream is None or parent is None:
+                return None
+            uid, column = parent, upstream
+        return (uid, column) if uid.startswith("source.") else None
+
+
+@dataclass(frozen=True)
+class _Context:
+    selected: Mapping[str, _Builder]
+    index: SourceIndex
+    sources: Mapping[str, Json]
+    lineage: _Lineage
+    warnings: list[DatasetGenWarning]
+
+
+def _apply_test(uid: str, node: Json, ctx: _Context) -> None:
     depends = _obj(node.get("depends_on", {}), f"{uid}.depends_on")
     nodes = [_as_str(n, f"{uid}.depends_on") for n in _list(depends.get("nodes", []), uid)]
     metadata = node.get("test_metadata")
     meta: Json = {} if metadata is None else _obj(metadata, f"{uid}.test_metadata")
     kwargs = _obj(meta.get("kwargs", {}), f"{uid}.kwargs")
     to = kwargs.get("to")
-    parent = resolve_to(to, index) if isinstance(to, str) else None
+    parent = resolve_to(to, ctx.index) if isinstance(to, str) else None
     owner = _owner(node, nodes, parent)
-    if owner is None or owner not in selected:
+    source = None if owner is None else ctx.lineage.root(owner)
+    if owner is None or source not in ctx.selected:
         return
+    table = ctx.selected[source]
     name = meta.get("name")
     column = node.get("column_name")
     if column is None:
@@ -244,22 +303,52 @@ def _apply_test(
     namespace = meta.get("namespace")
     if name == "unique_combination_of_columns" and namespace in {None, "dbt_utils"}:
         combination = _list(kwargs.get("combination_of_columns"), f"{uid}.combination_of_columns")
-        selected[owner].unique_set(
-            [_as_str(c, f"{uid}.combination_of_columns") for c in combination]
-        )
-    elif name not in SUPPORTED_TESTS or namespace not in {None, "dbt"}:
-        warnings.append(UnsupportedTestWarning(f"{uid}: this test is not guaranteed"))
-    elif not isinstance(column, str):
-        warnings.append(UnsupportedTestWarning(f"{uid}: test has no column"))
+        traced = [
+            ctx.lineage.trace(owner, _as_str(c, f"{uid}.combination_of_columns"))
+            for c in combination
+        ]
+        if any(t is None for t in traced):
+            ctx.warnings.append(UnsupportedTestWarning(f"{uid}: cannot trace columns to {source}"))
+        else:
+            table.unique_set([t[1] for t in traced if t is not None])
+        return
+    if name not in SUPPORTED_TESTS or namespace not in {None, "dbt"}:
+        ctx.warnings.append(UnsupportedTestWarning(f"{uid}: this test is not guaranteed"))
+        return
+    if not isinstance(column, str):
+        ctx.warnings.append(UnsupportedTestWarning(f"{uid}: test has no column"))
+        return
+    traced = ctx.lineage.trace(owner, column)
+    if traced is None:
+        msg = f"{uid}: {owner}.{column} is computed, not passed through from {source}"
+        ctx.warnings.append(UnsupportedTestWarning(msg))
     elif name == "relationships":
-        to_str = _str(kwargs, "to")
-        relationship = Relationship(to_str, _str(kwargs, "field"), parent)
-        selected[owner].update(column, relationship=relationship)
+        to_text, field = _str(kwargs, "to"), _str(kwargs, "field")
+        relationship = (
+            Relationship(to_text, field, parent)
+            if parent is not None
+            else _relationship(ctx, owner, nodes, to_text, field)
+        )
+        table.update(traced[1], relationship=relationship)
     elif name == "accepted_values":
         values = _list(kwargs.get("values"), f"{uid}.values")
-        selected[owner].update(column, accepted_values=tuple(values))
+        table.update(traced[1], accepted_values=tuple(values))
     else:
-        selected[owner].update(column, not_null=name == "not_null", unique=name == "unique")
+        table.update(traced[1], not_null=name == "not_null", unique=name == "unique")
+
+
+def _relationship(ctx: _Context, owner: str, nodes: list[str], to: str, field: str) -> Relationship:
+    """Resolve a relationship to a model by tracing its field back to a source column."""
+    models = [n for n in nodes if n in ctx.lineage.models and n != owner]
+    if len(models) == 0 and owner in ctx.lineage.models:
+        models = [owner]
+    traced = ctx.lineage.trace(models[0], field) if len(models) == 1 else None
+    if traced is None:
+        return Relationship(to, field, None)
+    source = ctx.sources[traced[0]]
+    return Relationship(
+        f"source('{_str(source, 'source_name')}', '{_str(source, 'name')}')", traced[1], traced[0]
+    )
 
 
 def _owner(node: Json, nodes: list[str], parent: str | None) -> str | None:
