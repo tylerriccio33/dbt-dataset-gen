@@ -92,6 +92,29 @@ def _final_expr(name: str, unique_sql: str | None, force_sql: str | None, force:
     return unique_sql if unique_sql is not None else ident(name)
 
 
+def latest(names: Sequence[str]) -> str:
+    return f"greatest({', '.join(ident(n) for n in names)})"
+
+
+def order_updates(plan: TablePlan, after: int) -> list[str]:
+    """UPDATEs moving each ordered column to a random point after its predecessors."""
+    types = {c.name: c.sql_type for c in plan.columns}
+    updates: list[str] = []
+    for name, preds in plan.orderings:
+        sql_type = types[name]
+        offset = (
+            "CAST(floor(random() * 366) AS INTEGER)"
+            if sql_type.sql == "DATE"
+            else "to_seconds(CAST(floor(random() * 31536000) AS BIGINT))"
+        )
+        col, prev = ident(name), latest(preds)
+        updates.append(
+            f"UPDATE {STAGE} SET {col} = CAST({prev} + {offset} AS {sql_type.sql}) "
+            f"WHERE __rn > {after} AND {col} IS NOT NULL AND {prev} IS NOT NULL"
+        )
+    return updates
+
+
 def failing_checks(checks: Sequence[str]) -> str:
     return " OR ".join(f"({c}) IS FALSE" for c in checks)
 

@@ -22,6 +22,7 @@ from dbt_dataset_gen.sql import (
     failing_checks,
     final_select,
     ident,
+    order_updates,
     scalar,
     stage_select,
 )
@@ -122,6 +123,8 @@ def _generate_table(
     has_checks = len(table_plan.checks) > 0
     batch = rows * 2 if has_checks else rows
     execute(conn, f"CREATE OR REPLACE TEMP TABLE {STAGE} AS {stage_select(table_plan, 0, batch)}")
+    for update in order_updates(table_plan, 0):
+        execute(conn, update)
     count = _apply_checks(conn, table_plan, batch) if has_checks else rows
     if count < rows:
         msg = f"{table_plan.table.key}: only {count} of {rows} rows satisfy check constraints"
@@ -160,6 +163,8 @@ def _apply_checks(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, batch:
         if scalar(conn, f"SELECT count(*) FROM {STAGE}") >= table_plan.rows:
             break
         execute(conn, f"INSERT INTO {STAGE} {stage_select(table_plan, start, start + batch)}")
+        for update in order_updates(table_plan, start):
+            execute(conn, update)
         execute(conn, f"DELETE FROM {STAGE} WHERE {failing}")
         start += batch
     return min(table_plan.rows, scalar(conn, f"SELECT count(*) FROM {STAGE}"))

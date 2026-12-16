@@ -2,7 +2,7 @@ import duckdb
 
 from dbt_dataset_gen.errors import CheckConstraintWarning, DatasetGenError, DatasetGenWarning
 from dbt_dataset_gen.planner import ColumnPlan, TablePlan
-from dbt_dataset_gen.sql import failing_checks, ident, scalar
+from dbt_dataset_gen.sql import failing_checks, ident, latest, scalar
 from dbt_dataset_gen.types import Family
 
 
@@ -12,6 +12,8 @@ def validate(
     probes = {"row count": f"count(*) <> {rows}"}
     for col in plan.columns:
         probes.update(_column_probes(col))
+    for name, preds in plan.orderings:
+        probes[f"{name} after {list(preds)}"] = f"bool_or({ident(name)} < {latest(preds)})"
     for group in plan.unique_sets:
         # unique_combination_of_columns groups NULLs together, as row() DISTINCT does.
         columns = ", ".join(ident(n) for n in group)

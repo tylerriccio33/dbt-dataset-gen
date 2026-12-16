@@ -8,7 +8,7 @@ from dbt_dataset_gen.errors import (
     UnresolvableRelationshipWarning,
     UntypedColumnWarning,
 )
-from dbt_dataset_gen.manifest import ColumnSpec, Relationship, SourceTable
+from dbt_dataset_gen.manifest import ColumnMeta, ColumnSpec, Relationship, SourceTable
 from dbt_dataset_gen.planner import ColumnPlan, plan, topological_order
 from dbt_dataset_gen.sql import create_table
 
@@ -219,3 +219,29 @@ def test_ddl_skips_unindexable_and_redundant_keys() -> None:
     assert 'UNIQUE ("id", "other")' in ddl
     assert "PRIMARY KEY" not in ddl
     assert 'UNIQUE ("span"' not in ddl
+
+
+def test_lifecycle_orderings() -> None:
+    t = table(
+        "t",
+        ColumnSpec("contract_end_date", "date"),
+        ColumnSpec("contract_start_dt", "date"),
+        ColumnSpec("valid_to", "timestamp"),
+        ColumnSpec("valid_from", "timestamp"),
+        ColumnSpec("end_ts", "timestamp"),
+        ColumnSpec("start_dt", "date", unique=True),
+        ColumnSpec("effective_dt", "date", unique=True),
+        ColumnSpec("end_dt", "date"),
+        ColumnSpec("created_on", "date"),
+        ColumnSpec("modified_on", "date", accepted_values=("2024-01-01",)),
+        ColumnSpec("deleted_on", "date"),
+        ColumnSpec("updated_at", "varchar"),
+        ColumnSpec("expires_at", "timestamp", meta=ColumnMeta(fakeit="datetime_date")),
+        ColumnSpec("starts_at", "timestamp"),
+    )
+    plans, _ = plan([t], 10, None, 0.1)
+    assert plans[0].orderings == (
+        ("contract_end_date", ("contract_start_dt",)),
+        ("valid_to", ("valid_from",)),
+        ("deleted_on", ("created_on", "modified_on")),
+    )

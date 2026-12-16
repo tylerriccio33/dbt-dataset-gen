@@ -235,3 +235,50 @@ def test_unique_sequences_for_every_family(tmp_path: Path, conn: duckdb.DuckDBPy
     _ = generate(target=conn, manifest_path=manifest, rows=150)
     for i in range(len(UNIQUE_TYPES)):
         assert _count(conn, f"SELECT count(DISTINCT c{i}) FROM raw.t") == 150
+
+
+def test_lifecycle_dates_are_ordered(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    manifest = write_manifest(
+        tmp_path,
+        {
+            "t": [
+                column("end_dt", "date"),
+                column("start_dt", "date"),
+                column("effective_dt", "date"),
+                column("created_at", "timestamp"),
+                column(
+                    "updated_at",
+                    "timestamp",
+                    constraints=({"type": "check", "expression": "updated_at IS NOT NULL"},),
+                ),
+            ]
+        },
+    )
+    report = generate(target=conn, manifest_path=manifest, rows=300, null_rate=0.6)
+    assert report.generators["s.t.end_dt"] == (
+        "fakeit_datetime_date after (start_dt, effective_dt)"
+    )
+    violations = (
+        "SELECT count(*) FROM raw.t WHERE effective_dt < start_dt OR end_dt < start_dt "
+        "OR end_dt < effective_dt OR updated_at < created_at"
+    )
+    assert _count(conn, violations) == 0
+    assert _count(conn, "SELECT count(*) FROM raw.t WHERE end_dt > start_dt") > 0
+
+
+def test_validate_catches_misordered_dates(conn: duckdb.DuckDBPyConnection) -> None:
+    table = SourceTable(
+        "source.p.s.t",
+        "s",
+        "t",
+        "raw",
+        "t",
+        (ColumnSpec("start_date", "date"), ColumnSpec("end_date", "date")),
+    )
+    plans, _ = plan([table], 1, None, 0.0)
+    _ = conn.execute(
+        "CREATE SCHEMA raw; CREATE TABLE raw.t (start_date DATE, end_date DATE);"
+        "INSERT INTO raw.t VALUES ('2024-02-01', '2024-01-01')"
+    )
+    with pytest.raises(DatasetGenError, match=r"end_date after \['start_date'\]"):
+        _ = validate(conn, plans[0], 1, {})
