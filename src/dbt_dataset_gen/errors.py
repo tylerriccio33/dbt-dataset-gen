@@ -36,3 +36,7 @@ class UnresolvableRelationshipWarning(DatasetGenWarning):
 
 class CheckConstraintWarning(DatasetGenWarning):
     """Some rows do not satisfy a check constraint."""
+
+
+class RepeatingIdWarning(DatasetGenWarning):
+    """An id column without a unique test cannot be unique, so its values may repeat."""

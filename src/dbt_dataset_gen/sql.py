@@ -46,6 +46,7 @@ def base36(position: str, width: int) -> str:
     )
 
 
+POOLS = "__dsg_pools"
 STAGE = "__dsg_stage"
 FINAL = "__dsg_final"
 
@@ -68,40 +69,38 @@ def create_table(plan: TablePlan) -> str:
     return f"CREATE OR REPLACE TABLE {plan.target} ({', '.join(parts)})"
 
 
+def create_pools(plan: TablePlan) -> str | None:
+    """Return DDL for the one-row table of values that columns draw from, if any do."""
+    pools = [
+        f"({c.pool}) AS {pool_name(i)}" for i, c in enumerate(plan.columns) if c.pool is not None
+    ]
+    if len(pools) == 0:
+        return None
+    return f"CREATE OR REPLACE TEMP TABLE {POOLS} AS SELECT {', '.join(pools)}"
+
+
+def pool_name(index: int) -> str:
+    """Return the name of the pool of the column at `index`."""
+    return f"__k{index}"
+
+
 def stage_select(plan: TablePlan, start: int, stop: int) -> str:
     """Return a query that generates the candidate rows `start` to `stop`."""
     exprs = ", ".join(f"{c.expr} AS {ident(c.name)}" for c in plan.columns)
-    joins = "".join(
-        f" CROSS JOIN ({c.fk.keys_sql}) AS {c.fk.alias}" for c in plan.columns if c.fk is not None
-    )
-    return f"SELECT i + 1 AS __rn, {exprs} FROM range({start}, {stop}) AS r(i){joins}"  # ruff: ignore[suspicious-sql-string-construction]
+    return f"SELECT r.i + 1 AS __rn, {exprs} FROM range({start}, {stop}) AS r(i)"  # ruff: ignore[suspicious-sql-string-construction]
 
 
-def final_select(plan: TablePlan, rows: int, force: set[str]) -> str:
-    """Return a query that makes unique columns distinct in the first `rows` staged rows.
-
-    Columns in `force` use their collision-free expression.
-    """
+def final_select(plan: TablePlan, rows: int) -> str:
+    """Return a query that makes unique columns distinct in the first `rows` staged rows."""
     exprs = ", ".join(
-        f"{_final_expr(c.name, c.unique_sql, c.force_sql, force)} AS {ident(c.name)}"
+        f"{ident(c.name) if c.unique_sql is None else c.unique_sql} AS {ident(c.name)}"
         for c in plan.columns
-    )
-    joins = "".join(
-        f" CROSS JOIN ({c.fk.keys_sql}) AS __u{c.fk.alias}"
-        for c in plan.columns
-        if c.fk is not None and c.fk.unique
     )
     ranked = (
         f"SELECT *, row_number() OVER (ORDER BY __rn) AS __pos "  # ruff: ignore[suspicious-sql-string-construction]
         f"FROM (SELECT * FROM {STAGE} ORDER BY __rn LIMIT {rows})"
     )
-    return f"SELECT {exprs} FROM ({ranked}){joins}"  # ruff: ignore[suspicious-sql-string-construction]
-
-
-def _final_expr(name: str, unique_sql: str | None, force_sql: str | None, force: set[str]) -> str:
-    if force_sql is not None and name in force:
-        return force_sql
-    return unique_sql if unique_sql is not None else ident(name)
+    return f"SELECT {exprs} FROM ({ranked})"  # ruff: ignore[suspicious-sql-string-construction]
 
 
 def latest(names: Sequence[str]) -> str:
@@ -111,21 +110,34 @@ def latest(names: Sequence[str]) -> str:
 
 def order_updates(plan: TablePlan, after: int) -> list[str]:
     """Return UPDATEs that move each ordered column to a random point after its predecessors."""
-    types = {c.name: c.sql_type for c in plan.columns}
-    updates: list[str] = []
-    for name, preds in plan.orderings:
-        sql_type = types[name]
-        offset = (
-            "CAST(floor(random() * 366) AS INTEGER)"
-            if sql_type.sql == "DATE"
-            else "to_seconds(CAST(floor(random() * 31536000) AS BIGINT))"
-        )
-        col, prev = ident(name), latest(preds)
-        updates.append(
-            f"UPDATE {STAGE} SET {col} = CAST({prev} + {offset} AS {sql_type.sql}) "  # ruff: ignore[suspicious-sql-string-construction]
-            f"WHERE __rn > {after} AND {col} IS NOT NULL AND {prev} IS NOT NULL"
-        )
-    return updates
+    return [
+        _move_after(plan, STAGE, name, preds, f"__rn > {after} AND {ident(name)} IS NOT NULL")
+        for name, preds in plan.orderings
+    ]
+
+
+def reorder_updates(plan: TablePlan) -> list[str]:
+    """Return UPDATEs that restore the order of final dates that follow a numbered column."""
+    numbered = {c.name for c in plan.columns if c.is_numbered}
+    return [
+        _move_after(plan, FINAL, name, preds, f"{ident(name)} < {latest(preds)}")
+        for name, preds in plan.orderings
+        if not numbered.isdisjoint(preds)
+    ]
+
+
+def _move_after(plan: TablePlan, table: str, name: str, preds: Sequence[str], where: str) -> str:
+    sql_type = next(c.sql_type for c in plan.columns if c.name == name)
+    offset = (
+        "CAST(floor(random() * 366) AS INTEGER)"
+        if sql_type.sql == "DATE"
+        else "to_seconds(CAST(floor(random() * 31536000) AS BIGINT))"
+    )
+    col, prev = ident(name), latest(preds)
+    return (
+        f"UPDATE {table} SET {col} = CAST({prev} + {offset} AS {sql_type.sql}) "  # ruff: ignore[suspicious-sql-string-construction]
+        f"WHERE {where} AND {prev} IS NOT NULL"
+    )
 
 
 def failing_checks(checks: Sequence[str]) -> str:

@@ -33,6 +33,16 @@ class ColumnMeta:
     min: float | None = None
     max: float | None = None
 
+    @property
+    def generator(self) -> tuple[str | None, float | None, float | None]:
+        """The options that choose the values."""
+        return self.fakeit, self.min, self.max
+
+    @property
+    def is_tuned(self) -> bool:
+        """Whether any option chooses the values."""
+        return any(option is not None for option in self.generator)
+
 
 @dataclass(frozen=True)
 class ColumnSpec:

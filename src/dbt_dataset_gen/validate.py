@@ -1,7 +1,8 @@
 import duckdb
 
+from dbt_dataset_gen.columns import ColumnPlan
 from dbt_dataset_gen.errors import CheckConstraintWarning, DatasetGenError, DatasetGenWarning
-from dbt_dataset_gen.planner import ColumnPlan, TablePlan
+from dbt_dataset_gen.planner import TablePlan
 from dbt_dataset_gen.sql import failing_checks, ident, latest, scalar
 from dbt_dataset_gen.types import Family
 

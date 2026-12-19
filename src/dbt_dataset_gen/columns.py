@@ -1,0 +1,290 @@
+from dataclasses import dataclass, replace
+from enum import Enum, auto
+
+from dbt_dataset_gen.manifest import ColumnSpec
+from dbt_dataset_gen.semantics import (
+    CODE_COUNT,
+    Generator,
+    choose,
+    code_generator,
+    id_generator,
+    is_id,
+    name_codes,
+)
+from dbt_dataset_gen.sequences import (
+    ID_WIDTH,
+    TEXTUAL,
+    capacity,
+    first_values,
+    fit_length,
+    fresh_values,
+    sequence,
+    topped_up_values,
+)
+from dbt_dataset_gen.sql import POOLS, ident, literal, pool_name
+from dbt_dataset_gen.types import VARCHAR, Family, SqlType
+
+# How often a column that is neither an id nor a code repeats a value of its namesake.
+_SHARED_RATE = 0.8
+_RETRY_RATE = 0.4
+# How many rows share an id that repeats.
+_ROWS_PER_ID = 3
+
+
+@dataclass(frozen=True)
+class ForeignKey:
+    """The parent column to sample from."""
+
+    parent: str
+    field: str
+
+
+@dataclass(frozen=True)
+class ColumnPlan:
+    """The SQL that generates a column.
+
+    `pool` selects a list of values, and the other expressions may read it. `expr` makes a
+    candidate value, and `unique_sql` replaces it where it would repeat. With a `partition`,
+    `unique_sql` counts up for each combination of those columns.
+    """
+
+    name: str
+    sql_type: SqlType
+    generator: str
+    expr: str
+    not_null: bool
+    unique: bool
+    fk: ForeignKey | None = None
+    accepted: tuple[str, ...] | None = None
+    pool: str | None = None
+    partition: tuple[str, ...] = ()
+    unique_sql: str | None = None
+
+    @property
+    def is_numbered(self) -> bool:
+        """Whether the values count up within other columns."""
+        return len(self.partition) > 0
+
+
+class Role(Enum):
+    """What the name and the constraints make of a column."""
+
+    PLAIN = auto()
+    UNIQUE = auto()
+    REPEATING = auto()
+    CODE = auto()
+
+
+@dataclass(frozen=True)
+class Peer:
+    """A column with the same name in an earlier table, and the query for its values."""
+
+    label: str
+    values: str
+
+
+@dataclass(frozen=True)
+class Draft:
+    """The resolved requirements on a column, before the choice of SQL.
+
+    `length` is the longest text that the column, its namesakes and its children all fit.
+    """
+
+    spec: ColumnSpec
+    sql_type: SqlType
+    rows: int
+    index: int
+    length: int
+    role: Role
+    accepted: tuple[str, ...] | None
+    fk: ForeignKey | None
+    fk_pool: str
+    partition: tuple[str, ...]
+    peer: Peer | None
+    is_checked: bool
+
+    @property
+    def pool(self) -> str:
+        """The SQL that reads the pool of the column."""
+        return f"(SELECT {pool_name(self.index)} FROM {POOLS})"  # ruff: ignore[suspicious-sql-string-construction]
+
+    @property
+    def is_unique(self) -> bool:
+        """Whether the values are distinct on their own."""
+        return self.role == Role.UNIQUE
+
+
+@dataclass(frozen=True)
+class Values:
+    """The label and SQL for a column, as in `ColumnPlan`."""
+
+    label: str
+    expr: str
+    pool: str | None = None
+    unique_sql: str | None = None
+
+
+def plan_column(draft: Draft, null_rate: float) -> ColumnPlan:
+    """Return the SQL that meets the requirements in `draft`."""
+    spec = draft.spec
+    values = _values(draft)
+    expr = values.expr
+    not_null = spec.not_null or spec.primary_key or is_id(spec.name)
+    rate = null_rate if spec.meta.null_rate is None else spec.meta.null_rate
+    if not not_null and rate > 0:
+        expr = f"CASE WHEN random() < {rate!r} THEN NULL ELSE {expr} END"
+    return ColumnPlan(
+        name=spec.name,
+        sql_type=draft.sql_type,
+        generator=values.label,
+        expr=expr,
+        not_null=not_null,
+        unique=draft.is_unique,
+        fk=draft.fk,
+        accepted=draft.accepted,
+        pool=values.pool,
+        partition=draft.partition,
+        unique_sql=values.unique_sql,
+    )
+
+
+def _values(draft: Draft) -> Values:
+    """Return the SQL for a column, from its strongest requirement."""
+    col = ident(draft.spec.name)
+    if draft.fk is not None:
+        label = f"relationship({draft.fk.parent}.{draft.fk.field})"
+        chosen = _drawn(draft, label, draft.fk_pool)
+    elif draft.accepted is not None:
+        chosen = _drawn(draft, "accepted_values", f"SELECT [{', '.join(draft.accepted)}]")
+    elif draft.role == Role.UNIQUE:
+        chosen = _unique_values(draft)
+    elif draft.role == Role.REPEATING:
+        chosen = _repeating_ids(draft)
+    elif draft.role == Role.CODE:
+        chosen = _codes(draft)
+    else:
+        chosen = _plain_values(draft)
+    if len(draft.partition) > 0:
+        over = ", ".join(ident(n) for n in draft.partition)
+        pos = f"row_number() OVER (PARTITION BY {over} ORDER BY __rn)"
+        label = f"sequence per ({', '.join(draft.partition)})"
+        return replace(chosen, label=label, unique_sql=_numbered(draft, draft.rows, pos))
+    if chosen.unique_sql is None:
+        return chosen
+    # A unique column may still hold NULLs.
+    return replace(
+        chosen, unique_sql=f"CASE WHEN {col} IS NULL THEN NULL ELSE {chosen.unique_sql} END"
+    )
+
+
+def _numbered(draft: Draft, rows: int, pos: str) -> str:
+    return sequence(draft.sql_type, rows, pos, draft.length)
+
+
+def _random_item(values: str) -> str:
+    return f"{values}[1 + CAST(floor(random() * len({values})) AS BIGINT)]"
+
+
+def _generated(draft: Draft, generator: Generator) -> str:
+    return fit_length(f"CAST({generator.sql} AS {draft.sql_type.sql})", draft.sql_type)
+
+
+def _drawn(draft: Draft, label: str, pool: str) -> Values:
+    """Return picks from the list that `pool` selects: random ones, or one per row if unique."""
+    unique_sql = f"{draft.pool}[__pos]" if draft.is_unique else None
+    return Values(label, _random_item(draft.pool), pool, unique_sql)
+
+
+def _plain_values(draft: Draft) -> Values:
+    """Return generated values, with most of them replaced by values of the peer."""
+    generator = choose(draft.spec.name, draft.sql_type, draft.spec.meta)
+    fresh = _generated(draft, generator)
+    if draft.peer is None:
+        return Values(generator.name, fresh)
+    # Shared values may all fail a check, so the retries after the first batch share fewer.
+    rate = f"{_SHARED_RATE}"
+    if draft.is_checked:
+        rate = f"CASE WHEN r.i < {2 * draft.rows} THEN {rate} ELSE {_RETRY_RATE} END"
+    return Values(
+        f"{draft.peer.label} or {generator.name}",
+        f"coalesce(CASE WHEN random() < {rate} THEN {_random_item(draft.pool)} END, {fresh})",
+        first_values(draft.peer.values, max(draft.rows, 1)),
+    )
+
+
+def _repeating_ids(draft: Draft) -> Values:
+    """Return random picks from few ids, so that each occurs in several rows."""
+    count = min(max(draft.rows // _ROWS_PER_ID, 1), capacity(draft.sql_type))
+    label, value = "repeating sequence", _numbered(draft, count, "i")
+    generator = id_generator(draft.spec.name, draft.sql_type, draft.spec.meta)
+    if draft.sql_type.family in TEXTUAL and generator is not None:
+        label, value = f"repeating {generator.name}", _generated(draft, generator)
+    return _pooled(draft, label, fresh_values(value, count), count)
+
+
+def _codes(draft: Draft) -> Values:
+    """Return random picks from a short list of codes, or from all the codes of the peer."""
+    sql_type, name = draft.sql_type, draft.spec.name
+    generator = code_generator(name, draft.length)
+    if sql_type.family != Family.STRING:
+        count = min(CODE_COUNT, capacity(sql_type))
+        label, pool = "codes", fresh_values(_numbered(draft, count, "i"), count)
+    elif generator is not None:
+        label = f"codes({generator.name})"
+        pool = fresh_values(_generated(draft, generator), CODE_COUNT)
+    else:
+        codes = [fit_length(literal(c), sql_type) for c in name_codes(name, draft.length)]
+        label, pool = "codes", f"SELECT [{', '.join(codes)}]"
+    return _pooled(draft, label, pool, max(draft.rows, 1))
+
+
+def _pooled(draft: Draft, label: str, fresh: str, count: int) -> Values:
+    """Return random picks from up to `count` peer values, or from `fresh` without any."""
+    if draft.peer is not None:
+        label = draft.peer.label
+        fresh = f"SELECT coalesce(({first_values(draft.peer.values, count)}), ({fresh}))"
+    return _drawn(draft, label, fresh)
+
+
+def _unique_values(draft: Draft) -> Values:
+    """Return the values of the peer, then fresh ones for the remaining rows."""
+    name, sql_type, rows = draft.spec.name, draft.sql_type, draft.rows
+    generator = choose(name, sql_type, draft.spec.meta)
+    peers = None if draft.peer is None else draft.peer.values
+    keys = f"{draft.pool}.keys"
+    if sql_type.family in TEXTUAL:
+        known = id_generator(name, sql_type, draft.spec.meta) if is_id(name) else generator
+        if known is not None:
+            return _unique_text(draft, known, peers)
+        candidate = _numbered(draft, rows, "(r.i + 1)")
+    else:
+        candidate = _generated(draft, generator)
+    label = "sequence" if draft.peer is None else draft.peer.label
+    pool = topped_up_values(peers, _numbered(draft, rows, "i"), rows)
+    return Values(label, candidate, pool, f"{keys}[__pos]")
+
+
+def _unique_text(draft: Draft, generator: Generator, peers: str | None) -> Values:
+    """Return the values of the peer, then generated text.
+
+    The pool holds a distinct value for each row. Generated text stays only if no earlier row
+    and no value of the pool has it.
+    """
+    col, sql_type, rows = ident(draft.spec.name), draft.sql_type, draft.rows
+    email = generator.name == "fakeit_contact_email"
+    prefix, suffix = ("user", "@example.com") if email else (f"{draft.spec.name} ", "")
+    value = _numbered(draft, rows, "i")
+    room = draft.length - len(prefix) - len(suffix)
+    if sql_type.family == Family.STRING and room >= ID_WIDTH and not sql_type.fixed:
+        number = sequence(VARCHAR, rows, "i", room)
+        value = f"{literal(prefix)} || {number} || {literal(suffix)}"
+    keys = f"{draft.pool}.keys"
+    taken = f"{col} IN (SELECT unnest({pool_name(draft.index)}.keys) FROM {POOLS})"  # ruff: ignore[suspicious-sql-string-construction]
+    distinct = f"row_number() OVER (PARTITION BY {col} ORDER BY __rn) = 1"
+    return Values(
+        generator.name if draft.peer is None else f"{draft.peer.label} or {generator.name}",
+        _generated(draft, generator),
+        topped_up_values(peers, value, rows),
+        f"CASE WHEN __pos > {draft.pool}.shared AND {distinct} AND NOT {taken} THEN {col} "
+        f"ELSE {keys}[__pos] END",
+    )

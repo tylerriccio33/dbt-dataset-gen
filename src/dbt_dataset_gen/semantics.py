@@ -408,6 +408,57 @@ def infer_type(name: str) -> SqlType:
     return VARCHAR
 
 
+def is_id(name: str) -> bool:
+    """Return whether the last word of the name is `id`."""
+    return normalize(name).split("_")[-1] == "id"
+
+
+def is_code(name: str) -> bool:
+    """Return whether the last word of the name is `cd`."""
+    return normalize(name).split("_")[-1] == "cd"
+
+
+def id_generator(name: str, sql_type: SqlType, meta: ColumnMeta) -> Generator | None:
+    """Return the generator for a text id, or None if it should number its rows.
+
+    Only a meta override or a rule for that kind of id, like `tax_id`, makes the values.
+    """
+    if meta.fakeit is not None:
+        return _override(meta.fakeit, meta)
+    norm = normalize(name)
+    matches = (r.pattern.search(norm) for r in RULES if sql_type.family in r.families)
+    first = next((m for m in matches if m is not None), None)
+    if first is not None and is_id(first.group()):
+        return choose(name, sql_type, meta)
+    return None
+
+
+CODE_FAMILIES = frozenset({F.INT, F.DECIMAL, F.FLOAT, F.STRING})
+CODE_COUNT = 8
+_CODE_GENERATORS = {
+    **dict.fromkeys(("country", "nation"), fake("address_country_abr")),
+    **dict.fromkeys(("state", "province"), fake("address_state_abr")),
+    **dict.fromkeys(("currency", "ccy"), fake("currency_short")),
+    **dict.fromkeys(("language", "lang"), fake("language_abbreviation")),
+}
+
+
+def code_generator(name: str, length: int) -> Generator | None:
+    """Return the generator for a real-world code like `country_cd` that fits `length`."""
+    generator = _CODE_GENERATORS.get(" ".join(normalize(name).split("_")[-2:-1]))
+    fits = generator is not None and generator.max_len is not None and generator.max_len <= length
+    return generator if fits else None
+
+
+def name_codes(name: str, length: int) -> tuple[str, ...]:
+    """Return codes like PRO1 for `product_cd`, of at most `length` characters."""
+    if length == 1:
+        return tuple("ABCDEFGH"[:CODE_COUNT])
+    stem = normalize(name).split("_")[-2:][0]
+    prefix = stem[: min(3, length - 1)].upper()
+    return tuple(f"{prefix}{i}" for i in range(1, CODE_COUNT + 1))
+
+
 def choose(name: str, sql_type: SqlType, meta: ColumnMeta) -> Generator:
     """Return the generator for a column: its meta override, a name rule or the fallback."""
     if meta.fakeit is not None:
