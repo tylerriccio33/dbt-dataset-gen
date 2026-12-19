@@ -16,6 +16,39 @@ At least, the data satisfies the metadata:
 At most, it looks real: column names pick fakeit generators (`email`, `phone_number`,
 `card_number`, `city`, ...).
 
+## How names shape the data
+
+Sources rarely declare every key, so column names fill the gaps. Names match across case and
+style: `accountId` is `account_id`.
+
+| Column | Data |
+| --- | --- |
+| Last word is `id` | Never NULL. Unique, as if it were the primary key. |
+| Last word is `cd` | About eight codes. `country_cd`, `state_cd`, `currency_cd` and `language_cd` use real ones. |
+| Same name in several tables | One table is the home, and the others reuse its values. |
+
+Ids and codes take all the values they can from the home table. Unique columns add their own once
+those run out. Other columns, like `email` or `amount`, reuse a value about 80% of the time.
+
+The home is a table with a declared key on the column. Next comes a table named after it, like
+`accounts` for `account_id`, and then the one with the most rows.
+
+Ids repeat in these cases:
+
+- The column has a relationship to another source, or accepted values.
+- A composite key contains the column. Another column then counts up within each id.
+- The table is a slowly changing dimension. It has a start of validity, like `effective_date` or
+  `valid_from`. It also has a load date, an end of validity or a current flag.
+- The type holds too few values, or a check constraint limits the column. You get a
+  `RepeatingIdWarning`.
+
+The strongest rule wins, in this order:
+
+1. Tests and constraints, except that an id is never NULL.
+2. `meta.dataset_gen`. An id with a numeric `min`, `max` or `fakeit` keeps that range and may repeat.
+3. Lifecycle dates stay in order, so an end date that moves after its start may match fewer rows.
+4. The name rules above.
+
 ## Install
 
 ```bash
