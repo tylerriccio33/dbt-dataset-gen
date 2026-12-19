@@ -36,11 +36,13 @@ class Matches:
     """How columns relate across tables by name and by declared relationship.
 
     `homes` ranks the columns that share a normalized name, best source of values first.
-    Children need specific values from the `demanded` columns. `lengths` holds, for each name,
+    The `owned` ids identify the rows of their table; other ids point elsewhere. Children need
+    specific values from the `demanded` columns. `lengths` holds, for each name,
     the longest text that fits its columns and their children.
     """
 
     homes: Mapping[str, Sequence[Ref]]
+    owned: frozenset[Ref]
     demanded: frozenset[Ref]
     lengths: Mapping[str, int]
     scds: frozenset[str]
@@ -74,6 +76,14 @@ def match_columns(catalog: Catalog, order: Sequence[str]) -> Matches:
         homes.setdefault(normalize(ref[1]), []).append(ref)
     for refs in homes.values():
         refs.sort(key=lambda ref: _rank(catalog, ref, scds))
+    owned = frozenset(
+        ref
+        for name, refs in homes.items()
+        if is_id(name)
+        for ref in refs
+        if _is_named_after(catalog.tables[ref[0]], ref[1])
+        or (ref == refs[0] and not _is_foreign(catalog.tables[ref[0]], ref[1]))
+    )
     demanded: set[Ref] = set()
     for uid in reversed(order):
         for col in catalog.tables[uid].columns:
@@ -82,7 +92,7 @@ def match_columns(catalog: Catalog, order: Sequence[str]) -> Matches:
                 child, parent = (uid, col.name), (rel.parent, rel.field)
                 if child in demanded or _is_picky(catalog, child, col, parent):
                     demanded.add(parent)
-    return Matches(homes, frozenset(demanded), _shared_lengths(catalog, homes), scds)
+    return Matches(homes, owned, frozenset(demanded), _shared_lengths(catalog, homes), scds)
 
 
 def _shared_lengths(catalog: Catalog, homes: Mapping[str, Sequence[Ref]]) -> dict[str, int]:
@@ -104,7 +114,9 @@ def _length(sql_type: SqlType) -> int:
     return UNBOUNDED if sql_type.length is None else sql_type.length
 
 
-def _rank(catalog: Catalog, ref: Ref, scds: frozenset[str]) -> tuple[bool, bool, bool, bool, int]:
+def _rank(
+    catalog: Catalog, ref: Ref, scds: frozenset[str]
+) -> tuple[bool, bool, bool, bool, bool, int]:
     """Return the sort key that puts the best source of values first; ties keep their order."""
     uid, name = ref
     table = catalog.tables[uid]
@@ -114,19 +126,37 @@ def _rank(catalog: Catalog, ref: Ref, scds: frozenset[str]) -> tuple[bool, bool,
         uid in scds,
         not (col.unique or col.primary_key or (name,) in table.unique_sets),
         not _is_named_after(table, name),
+        _is_foreign(table, name),
         -catalog.counts[uid],
     )
 
 
 def _is_named_after(table: SourceTable, column: str) -> bool:
-    """Return whether the table is the one an id names, like `dim_accounts` for `account_id`."""
+    """Return whether the table is the one an id names, like `dim_accounts` for `account_id`.
+
+    A bare `id` names the table it is in.
+    """
     stem = normalize(column).split("_")[:-1]
     if len(stem) == 0:
-        return False
+        return is_id(column)
     *head, last = stem
     plurals = [last, f"{last}s", f"{last}es", f"{last.removesuffix('y')}ies"]
     tokens = normalize(table.name).split("_")[-len(stem) :]
     return any(tokens == [*head, p] for p in plurals)
+
+
+def _is_foreign(table: SourceTable, name: str) -> bool:
+    """Return whether an id points to another table, because this one has an id of its own."""
+    return (
+        is_id(name)
+        and not _is_named_after(table, name)
+        and any(
+            c.name != name
+            and is_id(c.name)
+            and (c.unique or c.primary_key or _is_named_after(table, c.name))
+            for c in table.columns
+        )
+    )
 
 
 def _is_picky(catalog: Catalog, child: Ref, col: ColumnSpec, parent: Ref) -> bool:

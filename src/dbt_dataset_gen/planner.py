@@ -271,14 +271,18 @@ def _role(scope: _Scope, spec: ColumnSpec, keys: _Keys) -> Role:
 
 
 def _id_role(scope: _Scope, spec: ColumnSpec) -> Role:
-    """Return `UNIQUE` for an id, unless other metadata or its type lets it repeat."""
+    """Return `UNIQUE` for the id of the table itself, unless metadata or its type prevents it."""
     table, sql_type = scope.table, scope.types[spec.name]
     if spec.meta.is_tuned and sql_type.family not in TEXTUAL:
         return Role.PLAIN
     repeats = scope.is_scd or any(spec.name in group for group in table.unique_sets)
     checked = _is_checked(table, spec.name)
+    demanded = scope.is_demanded(spec.name)
+    owned = (table.unique_id, spec.name) in scope.matches.owned
+    if not (repeats or owned or demanded or checked):
+        return Role.FOREIGN
     room = capacity(sql_type)
-    if not repeats:
+    if not repeats and (owned or demanded):
         if not checked and room >= scope.rows:
             return Role.UNIQUE
         reason = (
@@ -289,7 +293,7 @@ def _id_role(scope: _Scope, spec: ColumnSpec) -> Role:
         scope.warnings.append(
             RepeatingIdWarning(f"{table.key}.{spec.name} is not unique: {reason}")
         )
-    return Role.PLAIN if checked or scope.is_demanded(spec.name) else Role.REPEATING
+    return Role.PLAIN if checked or demanded else Role.REPEATING
 
 
 def _is_checked(table: SourceTable, name: str) -> bool:
