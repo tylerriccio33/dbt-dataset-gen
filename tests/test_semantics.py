@@ -72,10 +72,12 @@ def _type(raw: str) -> SqlType:
     ],
 )
 def test_name_to_generator(name: str, data_type: str, generator: str) -> None:
+    """Column names pick the expected generator for their type."""
     assert choose(name, _type(data_type), ColumnMeta()).name == generator
 
 
 def test_ranged_and_override() -> None:
+    """Meta options set the range or the function."""
     lat = choose("lat", _type("double"), ColumnMeta(min=10.0, max=20.0))
     assert lat.sql == "fakeit_address_latitude_in_range(10.0, 20.0)"
     pet = choose("anything", VARCHAR, ColumnMeta(fakeit="animal_pet_name"))
@@ -89,6 +91,7 @@ def test_ranged_and_override() -> None:
 
 
 def test_normalize() -> None:
+    """Names become snake case with abbreviations expanded."""
     assert normalize("CustomerID") == "customer_id"
     assert normalize("  billing--Address__line1 ") == "billing_address_line1"
     assert normalize("LAST_UPDATED_BY_NM") == "last_updated_by_name"
@@ -119,6 +122,7 @@ def test_normalize() -> None:
     ],
 )
 def test_infer_type(name: str, sql: str) -> None:
+    """Untyped columns get a type from their name."""
     assert infer_type(name).sql == sql
 
 
@@ -131,6 +135,7 @@ def test_infer_type(name: str, sql: str) -> None:
     ],
 )
 def test_bounds_must_fit(data_type: str, meta: ColumnMeta) -> None:
+    """Meta bounds outside the type raise an error."""
     with pytest.raises(ImpossibleConstraintError):
         _ = fallback(_type(data_type), meta)
 
@@ -153,15 +158,18 @@ def test_bounds_must_fit(data_type: str, meta: ColumnMeta) -> None:
     ],
 )
 def test_fallbacks_run(conn: duckdb.DuckDBPyConnection, data_type: str) -> None:
+    """Every fallback yields values that cast to its type."""
     sql_type = _type(data_type)
     generator = fallback(
         sql_type, ColumnMeta(min=1, max=9) if sql_type.family == Family.FLOAT else ColumnMeta()
     )
-    rows = conn.execute(f"SELECT CAST({generator.sql} AS {sql_type.sql}) FROM range(50)").fetchall()
+    sql = f"SELECT CAST({generator.sql} AS {sql_type.sql}) FROM range(50)"  # ruff: ignore[suspicious-sql-string-construction]
+    rows = conn.execute(sql).fetchall()
     assert len(rows) == 50
 
 
 def test_generator_fits() -> None:
+    """A generator without bounds fits strings and dates, but not integers."""
     assert Generator("g", "1").fits(_type("varchar(3)"))
     assert not Generator("g", "1", max_abs=None).fits(_type("integer"))
     assert Generator("g", "1").fits(_type("date"))

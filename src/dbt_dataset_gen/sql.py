@@ -10,16 +10,22 @@ if TYPE_CHECKING:
 
     from dbt_dataset_gen.planner import TablePlan
 
+# The library exists to build SQL, so modules here suppress Ruff's SQL injection rule per line.
+# Names pass through `ident` and values through `literal`. Checks are the user's own SQL.
+
 
 def ident(name: str) -> str:
+    """Return `name` as a quoted SQL identifier."""
     return '"' + name.replace('"', '""') + '"'
 
 
 def qualified(schema: str, name: str) -> str:
+    """Return the quoted `schema.name`."""
     return f"{ident(schema)}.{ident(name)}"
 
 
 def literal(value: object) -> str:
+    """Return `value` as an escaped SQL literal."""
     if value is None:
         return "NULL"
     if isinstance(value, bool):
@@ -32,7 +38,7 @@ def literal(value: object) -> str:
 
 
 def base36(position: str, width: int) -> str:
-    """SQL rendering `position` (a BIGINT expression) as fixed-width base36."""
+    """Return SQL that renders `position`, a BIGINT expression, as fixed-width base36."""
     digits = "'0123456789abcdefghijklmnopqrstuvwxyz'"
     return (
         f"array_to_string(list_transform(range({width} - 1, -1, -1), lambda k: "
@@ -45,6 +51,7 @@ FINAL = "__dsg_final"
 
 
 def create_table(plan: TablePlan) -> str:
+    """Return the DDL for the target table, with its NOT NULL and key constraints."""
     parts = [
         f"{ident(c.name)} {c.sql_type.sql}{' NOT NULL' if c.not_null else ''}" for c in plan.columns
     ]
@@ -62,14 +69,19 @@ def create_table(plan: TablePlan) -> str:
 
 
 def stage_select(plan: TablePlan, start: int, stop: int) -> str:
+    """Return a query that generates the candidate rows `start` to `stop`."""
     exprs = ", ".join(f"{c.expr} AS {ident(c.name)}" for c in plan.columns)
     joins = "".join(
         f" CROSS JOIN ({c.fk.keys_sql}) AS {c.fk.alias}" for c in plan.columns if c.fk is not None
     )
-    return f"SELECT i + 1 AS __rn, {exprs} FROM range({start}, {stop}) AS r(i){joins}"
+    return f"SELECT i + 1 AS __rn, {exprs} FROM range({start}, {stop}) AS r(i){joins}"  # ruff: ignore[suspicious-sql-string-construction]
 
 
 def final_select(plan: TablePlan, rows: int, force: set[str]) -> str:
+    """Return a query that makes unique columns distinct in the first `rows` staged rows.
+
+    Columns in `force` use their collision-free expression.
+    """
     exprs = ", ".join(
         f"{_final_expr(c.name, c.unique_sql, c.force_sql, force)} AS {ident(c.name)}"
         for c in plan.columns
@@ -80,10 +92,10 @@ def final_select(plan: TablePlan, rows: int, force: set[str]) -> str:
         if c.fk is not None and c.fk.unique
     )
     ranked = (
-        f"SELECT *, row_number() OVER (ORDER BY __rn) AS __pos "
+        f"SELECT *, row_number() OVER (ORDER BY __rn) AS __pos "  # ruff: ignore[suspicious-sql-string-construction]
         f"FROM (SELECT * FROM {STAGE} ORDER BY __rn LIMIT {rows})"
     )
-    return f"SELECT {exprs} FROM ({ranked}){joins}"
+    return f"SELECT {exprs} FROM ({ranked}){joins}"  # ruff: ignore[suspicious-sql-string-construction]
 
 
 def _final_expr(name: str, unique_sql: str | None, force_sql: str | None, force: set[str]) -> str:
@@ -93,11 +105,12 @@ def _final_expr(name: str, unique_sql: str | None, force_sql: str | None, force:
 
 
 def latest(names: Sequence[str]) -> str:
+    """Return SQL for the greatest value among the columns `names`."""
     return f"greatest({', '.join(ident(n) for n in names)})"
 
 
 def order_updates(plan: TablePlan, after: int) -> list[str]:
-    """UPDATEs moving each ordered column to a random point after its predecessors."""
+    """Return UPDATEs that move each ordered column to a random point after its predecessors."""
     types = {c.name: c.sql_type for c in plan.columns}
     updates: list[str] = []
     for name, preds in plan.orderings:
@@ -109,20 +122,23 @@ def order_updates(plan: TablePlan, after: int) -> list[str]:
         )
         col, prev = ident(name), latest(preds)
         updates.append(
-            f"UPDATE {STAGE} SET {col} = CAST({prev} + {offset} AS {sql_type.sql}) "
+            f"UPDATE {STAGE} SET {col} = CAST({prev} + {offset} AS {sql_type.sql}) "  # ruff: ignore[suspicious-sql-string-construction]
             f"WHERE __rn > {after} AND {col} IS NOT NULL AND {prev} IS NOT NULL"
         )
     return updates
 
 
 def failing_checks(checks: Sequence[str]) -> str:
+    """Return a predicate that holds when a row breaks any check."""
     return " OR ".join(f"({c}) IS FALSE" for c in checks)
 
 
 def execute(conn: duckdb.DuckDBPyConnection, sql: str) -> None:
+    """Run `sql` and discard its result."""
     _ = conn.execute(sql)
 
 
 def scalar(conn: duckdb.DuckDBPyConnection, sql: str) -> int:
+    """Return the single integer that `sql` selects."""
     value: object = conn.execute(sql).fetchall()[0][0]
     return int(str(value))

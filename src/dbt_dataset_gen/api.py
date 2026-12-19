@@ -40,7 +40,7 @@ class GenerationReport:
     warnings: tuple[str, ...] = ()
 
 
-def generate(  # noqa: PLR0913
+def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
     project_dir: str | Path = ".",
     target: str | Path | duckdb.DuckDBPyConnection = "test.duckdb",
     *,
@@ -66,6 +66,13 @@ def generate(  # noqa: PLR0913
         extension_repository: repository to INSTALL fakeit from instead of `community`.
             Both skip DuckDB's signature check when `target` is a path; an open
             connection must allow unsigned extensions itself.
+
+    Returns:
+        Row counts, the generator chosen per column, and the warnings also issued through
+        `warnings.warn`.
+
+    Raises:
+        DatasetGenError: If the manifest, the constraints or DuckDB prevent generation.
     """
     path = (
         Path(project_dir) / "target" / "manifest.json"
@@ -82,17 +89,9 @@ def generate(  # noqa: PLR0913
         {"allow_unsigned_extensions": True} if unsigned else {}
     )
     conn = duckdb.connect(str(target), config=config) if owned else target
-    counts: dict[str, int] = {}
-    generators: dict[str, str] = {}
     try:
         load_fakeit(conn, extension_path, extension_repository)
-        parents = {p.table.key: p.target for p in plans}
-        for table_plan in plans:
-            count = _generate_table(conn, table_plan, collected)
-            collected.extend(validate(conn, table_plan, count, parents))
-            counts[table_plan.table.key] = count
-            for col in table_plan.columns:
-                generators[f"{table_plan.table.key}.{col.name}"] = col.generator
+        counts = _generate_tables(conn, plans, collected)
     except duckdb.Error as exc:
         msg = f"DuckDB failed while generating data: {exc}"
         raise DatasetGenError(msg) from exc
@@ -101,70 +100,106 @@ def generate(  # noqa: PLR0913
             conn.close()
     for warning in collected:
         warnings.warn(warning, stacklevel=2)
+    generators = {f"{p.table.key}.{c.name}": c.generator for p in plans for c in p.columns}
     return GenerationReport(counts, generators, tuple(str(w) for w in collected))
+
+
+def _generate_tables(
+    conn: duckdb.DuckDBPyConnection,
+    plans: Sequence[TablePlan],
+    collected: list[DatasetGenWarning],
+) -> dict[str, int]:
+    parents = {p.table.key: p.target for p in plans}
+    counts: dict[str, int] = {}
+    for table_plan in plans:
+        count = _generate_table(conn, table_plan, collected)
+        collected.extend(validate(conn, table_plan, count, parents))
+        counts[table_plan.table.key] = count
+    return counts
 
 
 def _generate_table(
     conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, collected: list[DatasetGenWarning]
 ) -> int:
-    rows = table_plan.rows
+    _require_parent_keys(conn, table_plan)
+    execute(conn, f"CREATE SCHEMA IF NOT EXISTS {ident(table_plan.table.schema)}")
+    execute(conn, create_table(table_plan))
+    count = _build_stage(conn, table_plan)
+    if count < table_plan.rows:
+        msg = (
+            f"{table_plan.table.key}: only {count} of {table_plan.rows} rows satisfy "
+            "check constraints"
+        )
+        collected.append(CheckConstraintWarning(msg))
+    _build_final(conn, table_plan, count)
+    names = ", ".join(ident(c.name) for c in table_plan.columns)
+    insert = f"INSERT INTO {table_plan.target} ({names}) SELECT {names} FROM {FINAL}"  # ruff: ignore[suspicious-sql-string-construction]
+    execute(conn, insert)
+    execute(conn, f"DROP TABLE {STAGE}")
+    execute(conn, f"DROP TABLE {FINAL}")
+    return count
+
+
+def _require_parent_keys(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan) -> None:
     for col in table_plan.columns:
-        if col.fk is not None and rows > 0:
-            keys = scalar(conn, f"SELECT coalesce(len(keys), 0) FROM ({col.fk.keys_sql})")
-            needed = rows if col.fk.unique else 1
+        if col.fk is not None and table_plan.rows > 0:
+            usable = f"SELECT coalesce(len(keys), 0) FROM ({col.fk.keys_sql})"  # ruff: ignore[suspicious-sql-string-construction]
+            keys = scalar(conn, usable)
+            needed = table_plan.rows if col.fk.unique else 1
             if keys < needed:
                 msg = (
                     f"{table_plan.table.key}.{col.name} needs {needed} distinct values from "
                     f"{col.fk.parent}.{col.fk.field} but only {keys} are usable"
                 )
                 raise ImpossibleConstraintError(msg)
-    execute(conn, f"CREATE SCHEMA IF NOT EXISTS {ident(table_plan.table.schema)}")
-    execute(conn, create_table(table_plan))
+
+
+def _build_stage(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan) -> int:
+    """Fill the stage table with candidate rows.
+
+    Returns:
+        How many of them the table keeps.
+    """
     has_checks = len(table_plan.checks) > 0
-    batch = rows * 2 if has_checks else rows
+    batch = table_plan.rows * 2 if has_checks else table_plan.rows
     execute(conn, f"CREATE OR REPLACE TEMP TABLE {STAGE} AS {stage_select(table_plan, 0, batch)}")
     for update in order_updates(table_plan, 0):
         execute(conn, update)
-    count = _apply_checks(conn, table_plan, batch) if has_checks else rows
-    if count < rows:
-        msg = f"{table_plan.table.key}: only {count} of {rows} rows satisfy check constraints"
-        collected.append(CheckConstraintWarning(msg))
-    _build_final(conn, table_plan, count, set())
-    duplicated = {
-        c.name
-        for c in table_plan.columns
-        if c.force_sql is not None
-        and scalar(
-            conn, f"SELECT count({ident(c.name)}) - count(DISTINCT {ident(c.name)}) FROM {FINAL}"
-        )
-        > 0
-    }
-    if len(duplicated) > 0:
-        _build_final(conn, table_plan, count, duplicated)
-    names = ", ".join(ident(c.name) for c in table_plan.columns)
-    execute(conn, f"INSERT INTO {table_plan.target} ({names}) SELECT {names} FROM {FINAL}")
-    execute(conn, f"DROP TABLE {STAGE}")
-    execute(conn, f"DROP TABLE {FINAL}")
-    return count
-
-
-def _build_final(
-    conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, count: int, force: set[str]
-) -> None:
-    select = final_select(table_plan, count, force)
-    execute(conn, f"CREATE OR REPLACE TEMP TABLE {FINAL} AS {select}")
+    return _apply_checks(conn, table_plan, batch) if has_checks else table_plan.rows
 
 
 def _apply_checks(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, batch: int) -> int:
     failing = failing_checks(table_plan.checks)
+    delete_failing = f"DELETE FROM {STAGE} WHERE {failing}"  # ruff: ignore[suspicious-sql-string-construction]
+    count_stage = f"SELECT count(*) FROM {STAGE}"  # ruff: ignore[suspicious-sql-string-construction]
     start = batch
-    execute(conn, f"DELETE FROM {STAGE} WHERE {failing}")
+    execute(conn, delete_failing)
     for _ in range(CHECK_RETRIES):
-        if scalar(conn, f"SELECT count(*) FROM {STAGE}") >= table_plan.rows:
+        if scalar(conn, count_stage) >= table_plan.rows:
             break
-        execute(conn, f"INSERT INTO {STAGE} {stage_select(table_plan, start, start + batch)}")
+        select = stage_select(table_plan, start, start + batch)
+        execute(conn, f"INSERT INTO {STAGE} {select}")
         for update in order_updates(table_plan, start):
             execute(conn, update)
-        execute(conn, f"DELETE FROM {STAGE} WHERE {failing}")
+        execute(conn, delete_failing)
         start += batch
-    return min(table_plan.rows, scalar(conn, f"SELECT count(*) FROM {STAGE}"))
+    return min(table_plan.rows, scalar(conn, count_stage))
+
+
+def _build_final(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, count: int) -> None:
+    """Build the final rows, then rebuild them if a suffixed value matches another row."""
+    create = f"CREATE OR REPLACE TEMP TABLE {FINAL} AS"
+    execute(conn, f"{create} {final_select(table_plan, count, set())}")
+    duplicated = {
+        c.name
+        for c in table_plan.columns
+        if c.force_sql is not None and _count_duplicates(conn, c.name) > 0
+    }
+    if len(duplicated) > 0:
+        execute(conn, f"{create} {final_select(table_plan, count, duplicated)}")
+
+
+def _count_duplicates(conn: duckdb.DuckDBPyConnection, name: str) -> int:
+    col = ident(name)
+    sql = f"SELECT count({col}) - count(DISTINCT {col}) FROM {FINAL}"  # ruff: ignore[suspicious-sql-string-construction]
+    return scalar(conn, sql)

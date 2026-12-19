@@ -60,17 +60,20 @@ from dbt_dataset_gen.types import Family, SqlType, parse_type, power
     ],
 )
 def test_aliases(raw: str, family: Family, sql: str) -> None:
+    """Warehouse type names map to DuckDB types."""
     parsed = parse_type(raw)
     assert parsed is not None
     assert (parsed.family, parsed.sql) == (family, sql)
 
 
 def test_lengths() -> None:
+    """String types keep their length and padding."""
     assert parse_type("varchar(12)") == SqlType(Family.STRING, "VARCHAR(12)", 12)
     assert parse_type("char(2)") == SqlType(Family.STRING, "VARCHAR(2)", 2, fixed=True)
 
 
 def test_int_range() -> None:
+    """Integer ranges follow width and sign."""
     tiny = parse_type("tinyint")
     utiny = parse_type("utinyint")
     assert tiny is not None
@@ -101,11 +104,13 @@ def test_int_range() -> None:
     ],
 )
 def test_unknown(raw: str) -> None:
+    """Unsupported types return None."""
     assert parse_type(raw) is None
 
 
 @given(st.text())
 def test_never_crashes(raw: str) -> None:
+    """Any text either parses or returns None."""
     parsed = parse_type(raw)
     assert parsed is None or isinstance(parsed.family, Family)
 
@@ -115,6 +120,7 @@ def test_never_crashes(raw: str) -> None:
     st.lists(st.integers(0, 99), max_size=3),
 )
 def test_parametrized_never_crash(base: str, args: list[int]) -> None:
+    """Any type arguments either parse or return None."""
     raw = f"{base}({', '.join(map(str, args))})" if len(args) > 0 else base
     parsed = parse_type(raw)
-    assert parsed is None or parsed.sql != ""
+    assert parsed is None or len(parsed.sql) > 0

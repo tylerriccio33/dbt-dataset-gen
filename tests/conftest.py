@@ -16,12 +16,14 @@ settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 @pytest.fixture(scope="session")
 def fakeit_installed() -> None:
+    """Install fakeit once per session."""
     with duckdb.connect() as conn:
         _ = conn.execute("INSTALL fakeit FROM community")
 
 
 @pytest.fixture
 def conn(fakeit_installed: None) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Yield an in-memory connection with fakeit loaded."""
     del fakeit_installed
     with duckdb.connect() as connection:
         _ = connection.execute("LOAD fakeit")

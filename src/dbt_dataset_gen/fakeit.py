@@ -9,12 +9,15 @@ from dbt_dataset_gen.sql import execute, literal
 
 @dataclass(frozen=True)
 class FakeitFunction:
+    """A fakeit SQL function: its name, return type, longest output and argument types."""
+
     name: str
     returns: str
     max_len: int | None
     args: tuple[str, ...] = ()
 
     def call(self, *args: str) -> str:
+        """Return the SQL that calls the function."""
         return f"{self.name}({', '.join(args)})"
 
 
@@ -22,7 +25,7 @@ def _fn(name: str, max_len: int | None, returns: str = "VARCHAR", args: int = 0)
     return FakeitFunction(f"fakeit_{name}", returns, max_len, ("DOUBLE",) * args)
 
 
-# Max lengths are observed maxima; they only steer variant choice, `left()` still enforces limits.
+# Max lengths come from samples. They only steer variant choice; `left()` still enforces limits.
 REGISTRY: dict[str, FakeitFunction] = {
     f.name: f
     for f in (
@@ -151,6 +154,11 @@ REGISTRY: dict[str, FakeitFunction] = {
 
 
 def lookup(name: str) -> FakeitFunction:
+    """Return the function called `name`, with or without its `fakeit_` prefix.
+
+    Raises:
+        DatasetGenError: If fakeit has no such function.
+    """
     key = name if name.startswith("fakeit_") else f"fakeit_{name}"
     if key not in REGISTRY:
         msg = f"unknown fakeit function {name!r}"
@@ -163,13 +171,19 @@ def load_fakeit(
     extension_path: str | Path | None = None,
     repository: str | None = None,
 ) -> None:
+    """Load fakeit from a local file, or install it from `repository` or the community one.
+
+    Raises:
+        DatasetGenError: If DuckDB cannot install or load the extension.
+    """
+    if extension_path is not None:
+        statements = [f"LOAD {literal(str(extension_path))}"]
+    else:
+        source = "community" if repository is None else literal(repository)
+        statements = [f"INSTALL fakeit FROM {source}", "LOAD fakeit"]
     try:
-        if extension_path is not None:
-            execute(conn, f"LOAD {literal(str(extension_path))}")
-        else:
-            source = "community" if repository is None else literal(repository)
-            execute(conn, f"INSTALL fakeit FROM {source}")
-            execute(conn, "LOAD fakeit")
+        for statement in statements:
+            execute(conn, statement)
     except duckdb.Error as exc:
         msg = f"could not load the fakeit extension: {exc}"
         if extension_path is not None or repository is not None:

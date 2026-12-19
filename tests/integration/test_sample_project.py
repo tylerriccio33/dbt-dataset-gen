@@ -1,7 +1,7 @@
 import json
 import os
 import shutil
-import subprocess
+import subprocess  # ruff: ignore[suspicious-subprocess-import] runs the dbt CLI
 import sys
 import warnings
 from pathlib import Path
@@ -21,7 +21,7 @@ DBT = str(Path(sys.executable).parent / "dbt")
 
 def _dbt(project: Path, *args: str, database: Path) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "DBT_PROFILES_DIR": str(project), "DBT_DUCKDB_PATH": str(database)}
-    return subprocess.run(
+    return subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] fixed arguments
         [DBT, *args, "--project-dir", str(project)],
         capture_output=True,
         text=True,
@@ -32,6 +32,7 @@ def _dbt(project: Path, *args: str, database: Path) -> subprocess.CompletedProce
 
 @pytest.fixture(scope="module")
 def project(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return a copy of the sample project, parsed with dbt."""
     path = tmp_path_factory.mktemp("sample") / "project"
     _ = shutil.copytree(SAMPLE, path, ignore=shutil.ignore_patterns("target", "logs", "*.duckdb"))
     parsed = _dbt(path, "parse", database=path / "unused.duckdb")
@@ -47,6 +48,7 @@ def _get(value: object, *keys: str) -> object:
 
 
 def test_manifest_shape_of_source_tests(project: Path) -> None:
+    """Real dbt manifests have the shape that the parser relies on."""
     manifest: object = json.loads((project / "target" / "manifest.json").read_text())
     assert _get(manifest, "metadata", "dbt_schema_version") == SUPPORTED_SCHEMA
     nodes = _get(manifest, "nodes")
@@ -79,6 +81,7 @@ def _build(project: Path, database: Path) -> None:
 
 
 def test_generate_then_dbt_build(project: Path) -> None:
+    """Every dbt model and test passes on the generated data."""
     database = project / "test.duckdb"
     with warnings.catch_warnings(record=True):
         report = generate(project, database, rows=300)
@@ -110,6 +113,7 @@ def _extension() -> Path:
 
 
 def test_connection_target(project: Path) -> None:
+    """An open connection works as the target."""
     database = project / "conn.duckdb"
     with duckdb.connect(str(database)) as conn, warnings.catch_warnings(record=True):
         report = generate(project, conn, rows=50)
@@ -118,6 +122,7 @@ def test_connection_target(project: Path) -> None:
 
 
 def test_local_extension_file(project: Path) -> None:
+    """A local extension file works in place of an install."""
     database = project / "local.duckdb"
     with warnings.catch_warnings(record=True):
         _ = generate(project, database, rows=20, extension_path=_extension())

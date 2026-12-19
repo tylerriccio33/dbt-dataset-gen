@@ -20,7 +20,7 @@ class _Args(argparse.Namespace):
 
 def _rows_for(value: str) -> tuple[str, int]:
     key, _, count = value.rpartition("=")
-    if key == "" or not count.isdigit():
+    if len(key) == 0 or not count.isdigit():
         msg = f"expected source.table=N, got {value!r}"
         raise argparse.ArgumentTypeError(msg)
     return key, int(count)
@@ -43,7 +43,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run `dbt-dataset-gen generate ...`; returns the exit code."""
+    """Return the exit code after running `dbt-dataset-gen generate ...`."""
     args = _parser().parse_args(argv, namespace=_Args())
     try:
         report = generate(
@@ -58,11 +58,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             extension_repository=args.extension_repository,
         )
     except DatasetGenError as exc:
-        print(f"error: {exc}", file=sys.stderr)  # noqa: T201
+        _ = sys.stderr.write(f"error: {exc}\n")
         return 1
     for table, count in report.tables.items():
-        print(f"{table}: {count} rows")  # noqa: T201
+        _ = sys.stdout.write(f"{table}: {count} rows\n")
         for column, generator in report.generators.items():
             if column.startswith(f"{table}."):
-                print(f"  {column.removeprefix(table + '.'):<24} {generator}")  # noqa: T201
+                name = column.removeprefix(f"{table}.")
+                _ = sys.stdout.write(f"  {name:<24} {generator}\n")
     return 0
