@@ -72,6 +72,7 @@ class Role(Enum):
     PLAIN = auto()
     UNIQUE = auto()
     REPEATING = auto()
+    FOREIGN = auto()
     CODE = auto()
 
 
@@ -158,7 +159,7 @@ def _values(draft: Draft) -> Values:
         chosen = _drawn(draft, "accepted_values", f"SELECT [{', '.join(draft.accepted)}]")
     elif draft.role == Role.UNIQUE:
         chosen = _unique_values(draft)
-    elif draft.role == Role.REPEATING:
+    elif draft.role in {Role.REPEATING, Role.FOREIGN}:
         chosen = _repeating_ids(draft)
     elif draft.role == Role.CODE:
         chosen = _codes(draft)
@@ -213,13 +214,17 @@ def _plain_values(draft: Draft) -> Values:
 
 
 def _repeating_ids(draft: Draft) -> Values:
-    """Return random picks from few ids, so that each occurs in several rows."""
+    """Return random picks from few ids, so that each occurs in several rows.
+
+    A foreign id picks from all the ids of its peer instead.
+    """
     count = min(max(draft.rows // _ROWS_PER_ID, 1), capacity(draft.sql_type))
     label, value = "repeating sequence", _numbered(draft, count, "i")
     generator = id_generator(draft.spec.name, draft.sql_type, draft.spec.meta)
     if draft.sql_type.family in TEXTUAL and generator is not None:
         label, value = f"repeating {generator.name}", _generated(draft, generator)
-    return _pooled(draft, label, fresh_values(value, count), count)
+    limit = max(draft.rows, 1) if draft.role == Role.FOREIGN else count
+    return _pooled(draft, label, fresh_values(value, count), limit)
 
 
 def _codes(draft: Draft) -> Values:

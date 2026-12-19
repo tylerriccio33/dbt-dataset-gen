@@ -90,7 +90,7 @@ ID_TYPES = ["integer", "decimal(12,0)", "varchar", "varchar(6)", "char(10)", "va
 @pytest.mark.parametrize("data_type", ID_TYPES)
 @pytest.mark.parametrize(("home_rows", "child_rows"), [(100, 100), (300, 60), (60, 300)])
 def test_same_name_ids_overlap(data: Data, data_type: str, home_rows: int, child_rows: int) -> None:
-    """Undeclared ids are unique, never null, and reuse the ids of their home table."""
+    """Undeclared ids are never null, unique in their own table and repeated in the others."""
     report = data.run(
         {
             "orders": [column("account_id", data_type), column("order_id", data_type)],
@@ -100,10 +100,11 @@ def test_same_name_ids_overlap(data: Data, data_type: str, home_rows: int, child
         null_rate=0.5,
     )
     data.assert_unique_ids("accounts", "account_id", home_rows)
-    data.assert_unique_ids("orders", "account_id", child_rows)
     data.assert_unique_ids("orders", "order_id", child_rows)
-    expected = min(home_rows, child_rows) / child_rows
-    assert data.overlap("orders", "accounts", "account_id") >= expected
+    assert data.number("SELECT count(account_id) FROM raw.orders") == child_rows
+    assert data.distinct("orders", "account_id") < child_rows
+    assert data.distinct("orders", "account_id") > min(home_rows, child_rows) / 2
+    assert data.overlap("orders", "accounts", "account_id") == 1
     assert report.generators["s.accounts.account_id"] == "sequence"
     assert report.generators["s.orders.account_id"] == "shared(s.accounts.account_id)"
 
@@ -124,8 +125,26 @@ def test_ids_of_different_types_overlap(data: Data, home: str, child: str) -> No
     _ = data.run(
         {"orders": [column("accountId", child)], "accounts": [column("accountId", home)]}, rows=90
     )
-    data.assert_unique_ids("orders", "accountId", 90)
+    assert data.distinct("orders", "accountId") > 40
     assert data.overlap("orders", "accounts", "accountId") == 1
+
+
+def test_foreign_ids_without_an_owner_repeat(data: Data) -> None:
+    """An id repeats in a table with another key, even if no table has its name."""
+    _ = data.run(
+        {
+            "orders": [column("order_id", "integer"), column("account_id", "integer")],
+            "payments": [column("id", "integer"), column("account_id", "integer")],
+            "people": [
+                column("person_id", "integer"),
+                column("email", "varchar", tests=("unique", "not_null")),
+            ],
+        }
+    )
+    for table, name in (("orders", "order_id"), ("payments", "id"), ("people", "person_id")):
+        data.assert_unique_ids(table, name, 100)
+    assert data.distinct("orders", "account_id") <= 33
+    assert data.overlap("payments", "orders", "account_id") == 1
 
 
 def test_ids_that_cannot_cast_stay_unique(data: Data) -> None:
@@ -549,7 +568,7 @@ def test_tables_can_be_home_to_each_other(data: Data) -> None:
         }
     )
     assert data.overlap("a", "b", "b_id") == data.overlap("b", "a", "a_id") == 1
-    assert report.generators["s.a.b_id"] == "sequence"
+    assert report.generators["s.a.b_id"] == "repeating sequence"
     assert report.generators["s.b.b_id"] == "shared(s.a.b_id)"
 
 
@@ -566,7 +585,7 @@ def test_soft_order_yields_to_relationships(data: Data) -> None:
         }
     )
     assert data.overlap("accounts", "loads", "batch") == 1
-    assert data.overlap("accounts", "loads", "account_id") == 1
+    assert data.overlap("loads", "accounts", "account_id") == 1
     assert data.overlap("audits", "accounts", "account_id") == 1
 
 
@@ -721,9 +740,17 @@ def test_name_rules_never_fail(
             name, data_type = str(spec["name"]), str(spec["data_type"])
             rows = counts[table]
             assert data.number(f"SELECT count(*) FROM raw.{table}") == rows  # ruff: ignore[suspicious-sql-string-construction]
-            if name.endswith("id") and name != "valid":
+            if name in {"id", "account_id"}:
                 assert data.number(f"SELECT count({name}) FROM raw.{table}") == rows  # ruff: ignore[suspicious-sql-string-construction]
-                if len(columns) == len(tables["a"]) and data_type not in {"boolean", "varchar(1)"}:
+                owned = name == "id" or "id" not in {str(c["name"]) for c, _ in columns}
+                is_home = name == "id" or (counts["a"] >= counts["b"]) == (table == "a")
+                versioned = len(columns) != len(tables["a"])
+                if (
+                    owned
+                    and is_home
+                    and not versioned
+                    and data_type not in {"boolean", "varchar(1)"}
+                ):
                     data.assert_unique_ids(table, name, rows)
             label = report.generators[f"s.{table}.{name}"]
             if name.endswith("_cd") and label.startswith("codes"):

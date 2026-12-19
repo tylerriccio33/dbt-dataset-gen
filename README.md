@@ -23,7 +23,7 @@ style: `accountId` is `account_id`.
 
 | Column | Data |
 | --- | --- |
-| Last word is `id` | Never NULL. Unique, as if it were the primary key. |
+| Last word is `id` | Never NULL. Unique in its own table, and repeats in the others. |
 | Last word is `cd` | About eight codes. `country_cd`, `state_cd`, `currency_cd` and `language_cd` use real ones. |
 | Same name in several tables | One table is the home, and the others reuse its values. |
 
@@ -33,7 +33,11 @@ those run out. Other columns, like `email` or `amount`, reuse a value about 80% 
 The home is a table with a declared key on the column. Next comes a table named after it, like
 `accounts` for `account_id`, and then the one with the most rows.
 
-Ids repeat in these cases:
+An id belongs to the table named after it, and a bare `id` belongs to every table. Without such a
+table, it belongs to the home, unless the home has another id as its key. So `transactions.account_id`
+repeats ids of `accounts`.
+
+Ids also repeat in their own table in these cases:
 
 - The column has a relationship to another source, or accepted values.
 - A composite key contains the column. Another column then counts up within each id.
