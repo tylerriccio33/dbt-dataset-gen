@@ -16,13 +16,17 @@ from dbt_dataset_gen.manifest import load_manifest
 from dbt_dataset_gen.planner import TablePlan, plan
 from dbt_dataset_gen.sql import (
     FINAL,
+    POOLS,
     STAGE,
+    create_pools,
     create_table,
     execute,
     failing_checks,
     final_select,
     ident,
     order_updates,
+    pool_name,
+    reorder_updates,
     scalar,
     stage_select,
 )
@@ -121,6 +125,9 @@ def _generate_tables(
 def _generate_table(
     conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, collected: list[DatasetGenWarning]
 ) -> int:
+    pools = create_pools(table_plan)
+    if pools is not None:
+        execute(conn, pools)
     _require_parent_keys(conn, table_plan)
     execute(conn, f"CREATE SCHEMA IF NOT EXISTS {ident(table_plan.table.schema)}")
     execute(conn, create_table(table_plan))
@@ -137,15 +144,16 @@ def _generate_table(
     execute(conn, insert)
     execute(conn, f"DROP TABLE {STAGE}")
     execute(conn, f"DROP TABLE {FINAL}")
+    execute(conn, f"DROP TABLE IF EXISTS {POOLS}")
     return count
 
 
 def _require_parent_keys(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan) -> None:
-    for col in table_plan.columns:
+    for index, col in enumerate(table_plan.columns):
         if col.fk is not None and table_plan.rows > 0:
-            usable = f"SELECT coalesce(len(keys), 0) FROM ({col.fk.keys_sql})"  # ruff: ignore[suspicious-sql-string-construction]
+            usable = f"SELECT coalesce(len({pool_name(index)}), 0) FROM {POOLS}"  # ruff: ignore[suspicious-sql-string-construction]
             keys = scalar(conn, usable)
-            needed = table_plan.rows if col.fk.unique else 1
+            needed = table_plan.rows if col.unique else 1
             if keys < needed:
                 msg = (
                     f"{table_plan.table.key}.{col.name} needs {needed} distinct values from "
@@ -187,19 +195,10 @@ def _apply_checks(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, batch:
 
 
 def _build_final(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, count: int) -> None:
-    """Build the final rows, then rebuild them if a suffixed value matches another row."""
-    create = f"CREATE OR REPLACE TEMP TABLE {FINAL} AS"
-    execute(conn, f"{create} {final_select(table_plan, count, set())}")
-    duplicated = {
-        c.name
-        for c in table_plan.columns
-        if c.force_sql is not None and _count_duplicates(conn, c.name) > 0
-    }
-    if len(duplicated) > 0:
-        execute(conn, f"{create} {final_select(table_plan, count, duplicated)}")
+    """Build the final rows from the staged ones.
 
-
-def _count_duplicates(conn: duckdb.DuckDBPyConnection, name: str) -> int:
-    col = ident(name)
-    sql = f"SELECT count({col}) - count(DISTINCT {col}) FROM {FINAL}"  # ruff: ignore[suspicious-sql-string-construction]
-    return scalar(conn, sql)
+    Numbering replaces staged dates, so dates that follow a numbered one may move again.
+    """
+    execute(conn, f"CREATE OR REPLACE TEMP TABLE {FINAL} AS {final_select(table_plan, count)}")
+    for update in reorder_updates(table_plan):
+        execute(conn, update)

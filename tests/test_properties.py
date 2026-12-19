@@ -38,7 +38,12 @@ TYPES: dict[str, tuple[str, int | None]] = {
     "interval": ("INTERVAL", None),
 }
 LENGTHS = {"varchar(1)": 1, "varchar(3)": 3, "char(2)": 2}
-NAMES = st.sampled_from(["value", "email", "state", "code", "amount", "created_at", "notes", "id"])
+IDS = ("id", "account_id")
+CODES = ("product_cd", "country_cd")
+NAMES = st.sampled_from(
+    ["value", "email", "state", "code", "amount", "created_at", "notes", *IDS, *CODES]
+)
+PARENT_NAMES = st.sampled_from(["key", "key_id", "key_cd"])
 WORDS = st.text("abcxyz' ", min_size=1, max_size=6)
 
 
@@ -56,6 +61,7 @@ class Case:
     parent_not_null: bool
     rows: int
     parent_rows: int
+    parent_name: str
 
 
 @st.composite
@@ -79,6 +85,7 @@ def cases(draw: st.DrawFn) -> Case:
         draw(st.booleans()),
         draw(st.integers(0, 60)),
         draw(st.integers(0, 60)),
+        draw(PARENT_NAMES),
     )
 
 
@@ -93,9 +100,15 @@ def _run(conn: duckdb.DuckDBPyConnection, case: Case) -> None:
         child_tests.append(("accepted_values", {"values": list(case.accepted)}))
     if case.fk:
         tables["parent"] = [
-            column("key", case.data_type, tests=_tests(case.parent_not_null, case.parent_unique))
+            column(
+                case.parent_name,
+                case.data_type,
+                tests=_tests(case.parent_not_null, case.parent_unique),
+            )
         ]
-        child_tests.append(("relationships", {"to": "source('s', 'parent')", "field": "key"}))
+        child_tests.append(
+            ("relationships", {"to": "source('s', 'parent')", "field": case.parent_name})
+        )
     tables["child"] = [column(case.name, case.data_type, tests=tuple(child_tests))]
     with tempfile.TemporaryDirectory() as tmp, warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -141,14 +154,29 @@ def _expected_infeasible(conn: duckdb.DuckDBPyConnection, case: Case) -> bool:
         return infeasible
     if case.parent_rows == 0:
         return True
-    filters = ["key IS NOT NULL"]
+    key = case.parent_name
+    filters = [f"{key} IS NOT NULL"]
     length = LENGTHS.get(case.data_type)
     if length is not None:
-        filters.append(f"length(key) <= {length}")
+        filters.append(f"length({key}) <= {length}")
     if accepted is not None:
-        filters.append(f"key IN ({', '.join(literal(v) for v in accepted)})")
-    usable = _select(conn, "count(DISTINCT key)", "parent", " AND ".join(filters))
+        filters.append(f"{key} IN ({', '.join(literal(v) for v in accepted)})")
+    usable = _select(conn, f"count(DISTINCT {key})", "parent", " AND ".join(filters))
     return usable < (case.rows if case.unique else 1)
+
+
+def _assert_name_rules(conn: duckdb.DuckDBPyConnection, case: Case) -> None:
+    """Assert that ids are unique and codes are few, unless other metadata decides."""
+    col = f'"{case.name}"'
+    distinct = _select(conn, f"count(DISTINCT {col})")
+    if case.name in IDS:
+        assert _select(conn, "count(*)", where=f"{col} IS NULL") == 0
+        capacity = TYPES[case.data_type][1]
+        if not case.fk and case.accepted is None and (capacity is None or capacity >= case.rows):
+            assert distinct == case.rows
+    numeric = case.data_type.startswith(("integer", "tiny", "big", "dec", "var", "char", "text"))
+    if case.name in CODES and numeric and not (case.unique or case.fk):
+        assert distinct <= 8
 
 
 @given(cases())
@@ -170,6 +198,7 @@ def test_generated_data_respects_metadata(fakeit_installed: None, case: Case) ->
         assert data_type == TYPES[case.data_type][0]
         if case.not_null:
             assert _select(conn, "count(*)", where=f"{col} IS NULL") == 0
+        _assert_name_rules(conn, case)
         if case.unique:
             assert _select(conn, f"count({col}) - count(DISTINCT {col})") == 0
         length = LENGTHS.get(case.data_type)
@@ -179,6 +208,7 @@ def test_generated_data_respects_metadata(fakeit_installed: None, case: Case) ->
             values = ", ".join(literal(v) for v in case.accepted)
             assert _select(conn, "count(*)", where=f"{col} NOT IN ({values})") == 0
         if case.fk:
-            keys = "SELECT key FROM raw.parent WHERE key IS NOT NULL"
+            key = case.parent_name
+            keys = f"SELECT {key} FROM raw.parent WHERE {key} IS NOT NULL"  # ruff: ignore[suspicious-sql-string-construction]
             orphan = f"{col} IS NOT NULL AND {col} NOT IN ({keys})"
             assert _select(conn, "count(*)", where=orphan) == 0

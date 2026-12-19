@@ -45,8 +45,15 @@ def _test_node(uid: str, col: str, test: Test) -> dict[str, object]:
     }
 
 
-def write_manifest(path: Path, tables: dict[str, list[Spec]]) -> Path:
-    """Return the path of a written manifest whose source `s` holds `tables`."""
+def write_manifest(
+    path: Path,
+    tables: dict[str, list[Spec]],
+    constraints: Mapping[str, list[Mapping[str, object]]] | None = None,
+) -> Path:
+    """Return the path of a written manifest whose source `s` holds `tables`.
+
+    `constraints` maps a table to its table-level constraints.
+    """
     sources: dict[str, object] = {}
     nodes: dict[str, object] = {}
     for table, columns in tables.items():
@@ -57,6 +64,7 @@ def write_manifest(path: Path, tables: dict[str, list[Spec]]) -> Path:
             "schema": "raw",
             "identifier": table,
             "original_file_path": "models/staging/_sources.yml",
+            "constraints": [] if constraints is None else constraints.get(table, []),
             "columns": {str(c["name"]): c for c, _ in columns},
         }
         for col, tests in columns:

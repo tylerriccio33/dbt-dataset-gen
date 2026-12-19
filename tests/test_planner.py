@@ -1,5 +1,6 @@
 import pytest
 
+from dbt_dataset_gen.columns import ColumnPlan
 from dbt_dataset_gen.errors import (
     CyclicRelationshipError,
     DatasetGenError,
@@ -9,7 +10,8 @@ from dbt_dataset_gen.errors import (
     UntypedColumnWarning,
 )
 from dbt_dataset_gen.manifest import ColumnMeta, ColumnSpec, Relationship, SourceTable
-from dbt_dataset_gen.planner import ColumnPlan, plan, topological_order
+from dbt_dataset_gen.matching import declared_parents
+from dbt_dataset_gen.planner import plan, topological_order
 from dbt_dataset_gen.sql import create_table
 
 
@@ -30,7 +32,12 @@ def test_topological_order() -> None:
     a = table("a", ColumnSpec("id", "int"))
     b = table("b", ColumnSpec("a_id", "int", relationship=fk("a")))
     c = table("c", ColumnSpec("b_id", "int", relationship=fk("b", "a_id")))
-    assert topological_order([c, b, a]) == ["source.p.s.a", "source.p.s.b", "source.p.s.c"]
+    order = topological_order(declared_parents([c, b, a]))
+    assert order == [
+        "source.p.s.a",
+        "source.p.s.b",
+        "source.p.s.c",
+    ]
 
 
 def test_cycle() -> None:
