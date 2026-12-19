@@ -9,6 +9,31 @@ from dbt_dataset_gen.types import Family
 def validate(
     conn: duckdb.DuckDBPyConnection, plan: TablePlan, rows: int, parents: dict[str, str]
 ) -> list[DatasetGenWarning]:
+    """Check the written table against its plan.
+
+    Returns:
+        A warning if rows break a check constraint.
+
+    Raises:
+        DatasetGenError: If the data breaks a guarantee, which means the generator has a bug.
+    """
+    failed = [*_failed_probes(conn, plan, rows), *_failed_relationships(conn, plan, parents)]
+    if len(failed) > 0:
+        msg = f"{plan.table.key}: generated data violates {failed}; please report this bug"
+        raise DatasetGenError(msg)
+    if len(plan.checks) == 0:
+        return []
+    failing = failing_checks(plan.checks)
+    count_failing = f"SELECT count(*) FROM {plan.target} WHERE {failing}"  # ruff: ignore[suspicious-sql-string-construction]
+    violations = scalar(conn, count_failing)
+    if violations == 0:
+        return []
+    return [
+        CheckConstraintWarning(f"{plan.table.key}: {violations} rows violate check constraints")
+    ]
+
+
+def _failed_probes(conn: duckdb.DuckDBPyConnection, plan: TablePlan, rows: int) -> list[str]:
     probes = {"row count": f"count(*) <> {rows}"}
     for col in plan.columns:
         probes.update(_column_probes(col))
@@ -21,31 +46,26 @@ def validate(
     flags = ", ".join(
         f"CAST(CAST(coalesce({p}, FALSE) AS INTEGER) AS VARCHAR)" for p in probes.values()
     )
-    row: object = conn.execute(f"SELECT concat({flags}) FROM {plan.target}").fetchall()[0][0]
-    failed = [name for name, flag in zip(probes, str(row), strict=True) if flag == "1"]
+    sql = f"SELECT concat({flags}) FROM {plan.target}"  # ruff: ignore[suspicious-sql-string-construction]
+    row: object = conn.execute(sql).fetchall()[0][0]
+    return [name for name, flag in zip(probes, str(row), strict=True) if flag == "1"]
+
+
+def _failed_relationships(
+    conn: duckdb.DuckDBPyConnection, plan: TablePlan, parents: dict[str, str]
+) -> list[str]:
+    failed: list[str] = []
     for col in plan.columns:
         if col.fk is not None:
             child, field = ident(col.name), ident(col.fk.field)
-            orphans = scalar(
-                conn,
-                f"SELECT count(*) FROM {plan.target} AS c LEFT JOIN {parents[col.fk.parent]} AS p "
-                f"ON c.{child} = p.{field} WHERE c.{child} IS NOT NULL AND p.{field} IS NULL",
+            orphans = (
+                f"SELECT count(*) FROM {plan.target} AS c "  # ruff: ignore[suspicious-sql-string-construction]
+                f"LEFT JOIN {parents[col.fk.parent]} AS p ON c.{child} = p.{field} "
+                f"WHERE c.{child} IS NOT NULL AND p.{field} IS NULL"
             )
-            if orphans > 0:
+            if scalar(conn, orphans) > 0:
                 failed.append(f"{col.name} relationships")
-    if len(failed) > 0:
-        msg = f"{plan.table.key}: generated data violates {failed}; please report this bug"
-        raise DatasetGenError(msg)
-    if len(plan.checks) == 0:
-        return []
-    violations = scalar(
-        conn, f"SELECT count(*) FROM {plan.target} WHERE {failing_checks(plan.checks)}"
-    )
-    if violations == 0:
-        return []
-    return [
-        CheckConstraintWarning(f"{plan.table.key}: {violations} rows violate check constraints")
-    ]
+    return failed
 
 
 def _column_probes(col: ColumnPlan) -> dict[str, str]:

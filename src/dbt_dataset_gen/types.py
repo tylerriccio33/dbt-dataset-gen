@@ -5,6 +5,8 @@ from enum import StrEnum
 
 
 class Family(StrEnum):
+    """Groups of SQL types that share generators and capacity rules."""
+
     INT = "int"
     DECIMAL = "decimal"
     FLOAT = "float"
@@ -21,6 +23,8 @@ class Family(StrEnum):
 
 @dataclass(frozen=True)
 class SqlType:
+    """A parsed column type, with the DuckDB type that stores it."""
+
     family: Family
     sql: str
     length: int | None = None
@@ -32,6 +36,7 @@ class SqlType:
 
     @property
     def int_range(self) -> tuple[int, int]:
+        """The smallest and largest integer the type holds."""
         if self.unsigned:
             return 0, power(2, self.bits) - 1
         half = power(2, self.bits - 1)
@@ -39,6 +44,7 @@ class SqlType:
 
 
 def power(base: int, exp: int) -> int:
+    """Return `base ** exp` as an int; type checkers see `int ** int` as Any."""
     return math.prod([base] * exp)
 
 
@@ -90,6 +96,8 @@ _STRINGS = {
 }
 _FIXED_STRINGS = {"CHAR", "CHARACTER", "NCHAR"}
 _DECIMALS = {"DECIMAL", "NUMERIC", "DEC"}
+# Types with their own default precision and scale.
+_DECIMAL_DEFAULTS = {"NUMBER": (38, 0), "BIGNUMERIC": (38, 9), "BIGDECIMAL": (38, 9)}
 _SIMPLE: dict[str, SqlType] = {
     "BOOLEAN": SqlType(Family.BOOL, "BOOLEAN"),
     "BOOL": SqlType(Family.BOOL, "BOOLEAN"),
@@ -146,7 +154,7 @@ _PATTERN = re.compile(
 
 
 def parse_type(raw: str) -> SqlType | None:
-    """Parse a warehouse type string; None if it is not understood."""
+    """Return the parsed warehouse type, or None for an unknown one."""
     text = " ".join(raw.upper().replace("(", " (").split()).replace(" (", "(")
     if _SEMI_STRUCTURED.fullmatch(text) is not None:
         return _SIMPLE["JSON"]
@@ -171,22 +179,49 @@ def _with_tz(base: str, nums: list[int], tz: str) -> SqlType | None:
     return _SIMPLE[base + "TZ"]
 
 
-def _parse_base(base: str, nums: list[int]) -> SqlType | None:  # noqa: PLR0911
+def _parse_base(base: str, nums: list[int]) -> SqlType | None:
     if base in _STRINGS or base in _FIXED_STRINGS:
-        if len(nums) == 0:
-            return VARCHAR
-        if len(nums) > 1:
-            return None
-        return SqlType(Family.STRING, f"VARCHAR({nums[0]})", nums[0], fixed=base in _FIXED_STRINGS)
-    if base in _DECIMALS or base in {"NUMBER", "BIGNUMERIC", "BIGDECIMAL"}:
+        return _string(base, nums)
+    if base in _DECIMALS or base in _DECIMAL_DEFAULTS:
         return _decimal(base, nums)
-    if len(nums) == 1 and (
-        base in {"BINARY", "VARBINARY"}
-        or (base in _PRECISION_TYPES and nums[0] <= _MAX_FRACTION_DIGITS)
-    ):
+    if len(nums) == 0:
+        return _bare(base)
+    has_length = base in {"BINARY", "VARBINARY"}
+    has_precision = base in _PRECISION_TYPES and nums[0] <= _MAX_FRACTION_DIGITS
+    if len(nums) == 1 and (has_length or has_precision):
         return _SIMPLE[base]
-    if len(nums) > 0:
+    return None
+
+
+def _string(base: str, nums: list[int]) -> SqlType | None:
+    match nums:
+        case []:
+            return VARCHAR
+        case [length]:
+            fixed = base in _FIXED_STRINGS
+            return SqlType(Family.STRING, f"VARCHAR({length})", length, fixed=fixed)
+        case _:
+            return None
+
+
+def _decimal(base: str, nums: list[int]) -> SqlType | None:
+    match nums:
+        case []:
+            precision, scale = _DECIMAL_DEFAULTS.get(base, (18, 3))
+        case [precision]:
+            scale = 0
+        case [precision, scale]:
+            pass
+        case _:
+            return None
+    if not 1 <= precision <= _MAX_PRECISION or scale > precision:
         return None
+    return SqlType(
+        Family.DECIMAL, f"DECIMAL({precision},{scale})", precision=precision, scale=scale
+    )
+
+
+def _bare(base: str) -> SqlType | None:
     if base in _INTS:
         sql, bits, unsigned = _INTS[base]
         return SqlType(Family.INT, sql, bits=bits, unsigned=unsigned)
@@ -195,17 +230,3 @@ def _parse_base(base: str, nums: list[int]) -> SqlType | None:  # noqa: PLR0911
     if base in _FLOATS:
         return SqlType(Family.FLOAT, _FLOATS[base])
     return _SIMPLE.get(base)
-
-
-def _decimal(base: str, nums: list[int]) -> SqlType | None:
-    defaults = {"NUMBER": (38, 0), "BIGNUMERIC": (38, 9), "BIGDECIMAL": (38, 9)}
-    if len(nums) > 2:  # noqa: PLR2004
-        return None
-    precision, scale = defaults.get(base, (18, 3))
-    if len(nums) > 0:
-        precision, scale = nums[0], nums[1] if len(nums) == 2 else 0  # noqa: PLR2004
-    if not 1 <= precision <= _MAX_PRECISION or scale > precision:
-        return None
-    return SqlType(
-        Family.DECIMAL, f"DECIMAL({precision},{scale})", precision=precision, scale=scale
-    )

@@ -16,14 +16,17 @@ from dbt_dataset_gen.sql import create_table
 def table(
     name: str, *columns: ColumnSpec, unique_sets: tuple[tuple[str, ...], ...] = ()
 ) -> SourceTable:
+    """Return a source table in the schema `raw`."""
     return SourceTable(f"source.p.s.{name}", "s", name, "raw", name, columns, unique_sets)
 
 
 def fk(parent: str, field: str = "id") -> Relationship:
+    """Return a relationship to the source called `parent`."""
     return Relationship(f"source('s', '{parent}')", field, f"source.p.s.{parent}")
 
 
 def test_topological_order() -> None:
+    """Parents come before children."""
     a = table("a", ColumnSpec("id", "int"))
     b = table("b", ColumnSpec("a_id", "int", relationship=fk("a")))
     c = table("c", ColumnSpec("b_id", "int", relationship=fk("b", "a_id")))
@@ -31,6 +34,7 @@ def test_topological_order() -> None:
 
 
 def test_cycle() -> None:
+    """A relationship cycle raises an error."""
     a = table("a", ColumnSpec("id", "int", relationship=fk("b")))
     b = table("b", ColumnSpec("id", "int", relationship=fk("a")))
     with pytest.raises(CyclicRelationshipError, match="cycle"):
@@ -38,6 +42,7 @@ def test_cycle() -> None:
 
 
 def test_warnings() -> None:
+    """Guessed types and dropped relationships each warn."""
     a = table(
         "a",
         ColumnSpec("id"),
@@ -70,11 +75,13 @@ def test_warnings() -> None:
     ],
 )
 def test_feasibility(columns: tuple[ColumnSpec, ...], rows: int, match: str) -> None:
+    """Constraints that no data can meet raise an error."""
     with pytest.raises(ImpossibleConstraintError, match=match):
         _ = plan([table("t", *columns)], rows, None, 0.1)
 
 
 def test_parent_with_zero_rows() -> None:
+    """A child with rows needs a parent with rows."""
     a = table("a", ColumnSpec("id", "int"))
     b = table("b", ColumnSpec("a_id", "int", relationship=fk("a")))
     with pytest.raises(ImpossibleConstraintError, match="0 rows"):
@@ -84,6 +91,7 @@ def test_parent_with_zero_rows() -> None:
 
 
 def test_composite_unique() -> None:
+    """A unique set needs a column with enough distinct values."""
     t = table(
         "t",
         ColumnSpec("flag", "boolean", not_null=True),
@@ -113,6 +121,7 @@ def _columns(*tables: SourceTable) -> dict[str, ColumnPlan]:
 
 
 def test_unique_set_numbers_key_within_other_columns() -> None:
+    """The key column counts up per combination of the other columns."""
     cols = _columns(
         table("x", ColumnSpec("id", "int")),
         table(
@@ -132,6 +141,7 @@ def test_unique_set_numbers_key_within_other_columns() -> None:
 
 
 def test_unique_set_key_shared_by_two_sets_is_made_unique() -> None:
+    """A column that keys two sets is unique on its own."""
     cols = _columns(
         table(
             "t",
@@ -146,6 +156,7 @@ def test_unique_set_key_shared_by_two_sets_is_made_unique() -> None:
 
 
 def test_unique_set_never_numbers_on_a_numbered_column() -> None:
+    """A numbered column never partitions another one."""
     cols = _columns(
         table(
             "t",
@@ -160,6 +171,7 @@ def test_unique_set_never_numbers_on_a_numbered_column() -> None:
 
 
 def test_unique_set_with_text_key_or_unique_member() -> None:
+    """Text keys are unique, and unique members need no extra key."""
     cols = _columns(
         table(
             "t",
@@ -175,6 +187,7 @@ def test_unique_set_with_text_key_or_unique_member() -> None:
 
 
 def test_primary_key_ddl() -> None:
+    """The DDL declares the primary key and the other unique columns."""
     t = table(
         "t",
         ColumnSpec("id", "int", unique=True, not_null=True, primary_key=True),
@@ -199,11 +212,13 @@ def test_primary_key_ddl() -> None:
 def test_bad_arguments(
     rows: int, rows_per_table: dict[str, int] | None, null_rate: float, match: str
 ) -> None:
+    """Invalid row counts and null rates raise an error."""
     with pytest.raises(DatasetGenError, match=match):
         _ = plan([table("t", ColumnSpec("id", "int"))], rows, rows_per_table, null_rate)
 
 
 def test_ddl_skips_unindexable_and_redundant_keys() -> None:
+    """The DDL leaves out keys on INTERVAL columns."""
     t = table(
         "t",
         ColumnSpec("id", "int", unique=True),
@@ -222,6 +237,7 @@ def test_ddl_skips_unindexable_and_redundant_keys() -> None:
 
 
 def test_lifecycle_orderings() -> None:
+    """Only free date columns that share a stem follow each other."""
     t = table(
         "t",
         ColumnSpec("contract_end_date", "date"),

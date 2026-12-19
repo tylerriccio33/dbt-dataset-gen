@@ -41,6 +41,7 @@ def _source(columns: dict[str, object] | None = None, **extra: object) -> Json:
 
 
 def test_minimal_fixture() -> None:
+    """The fixture's tests, constraints and meta reach the right columns."""
     tables, warnings = load_manifest(FIXTURES / "minimal.json", ["models/staging"])
     by_name = {t.name: t for t in tables}
     assert set(by_name) == {"customers", "orders"}
@@ -65,6 +66,7 @@ def test_minimal_fixture() -> None:
 
 
 def test_missing_and_malformed(tmp_path: Path) -> None:
+    """Broken manifests raise an error that names the problem."""
     with pytest.raises(ManifestError, match="dbt parse"):
         _ = load_manifest(tmp_path / "manifest.json", ["models"])
     with pytest.raises(ManifestError, match="cannot read"):
@@ -78,6 +80,7 @@ def test_missing_and_malformed(tmp_path: Path) -> None:
 
 
 def test_table_constraints() -> None:
+    """Table constraints apply to one column or to the whole set."""
     constraints = [
         {"type": "primary_key", "columns": ["a", "b"]},
         {"type": "unique", "columns": ["c", "d"]},
@@ -100,6 +103,7 @@ def test_table_constraints() -> None:
 
 
 def test_foreign_key_needs_one_column() -> None:
+    """A foreign key without a single target column raises an error."""
     bad = [{"type": "foreign_key", "columns": ["f"], "to": "ref('x')", "to_columns": list[str]()}]
     with pytest.raises(ManifestError, match="exactly one"):
         _ = parse_manifest({"sources": {"x": _source(constraints=bad)}}, ["models"])
@@ -116,12 +120,14 @@ def test_foreign_key_needs_one_column() -> None:
     ],
 )
 def test_bad_meta(options: Json, match: str) -> None:
+    """Invalid `dataset_gen` options raise an error."""
     columns: dict[str, object] = {"c": {"name": "c", "meta": {"dataset_gen": options}}}
     with pytest.raises(ManifestError, match=match):
         _ = parse_manifest({"sources": {"x": _source(columns)}}, ["models"])
 
 
 def test_meta_without_config() -> None:
+    """A config without meta means default options."""
     columns: dict[str, object] = {"c": {"name": "C", "config": {"tags": []}}}
     cols = _tables({"sources": {"x": _source(columns)}})["t"].columns
     assert cols[0].meta == ColumnMeta()
@@ -132,6 +138,7 @@ def _test_node(**fields: object) -> Json:
 
 
 def test_test_discovery_fallbacks() -> None:
+    """Tests without full metadata still find their source and column."""
     nodes: dict[str, object] = {
         # owner found from depends_on; column from kwargs
         "t1": _test_node(
@@ -142,7 +149,7 @@ def test_test_discovery_fallbacks() -> None:
             column_name="b",
             test_metadata={"name": "relationships", "kwargs": {"to": "ref('m')", "field": "id"}},
         ),
-        # test on a column without metadata entry is created
+        # a test on an unlisted column creates the column
         "t3": _test_node(
             column_name="C",
             test_metadata={"name": "unique", "kwargs": {}},
@@ -184,6 +191,7 @@ def test_test_discovery_fallbacks() -> None:
 
 
 def test_empty_selection_fails() -> None:
+    """Source paths that match nothing raise an error."""
     with pytest.raises(ManifestError, match=r"no sources found under \['models/marts'\]"):
         _ = parse_manifest({"sources": {"x": _source()}}, ["models/marts"])
 
@@ -199,12 +207,14 @@ def test_empty_selection_fails() -> None:
     ],
 )
 def test_path_matching(file_path: str, source_path: str) -> None:
+    """Source paths match across separators and prefixes."""
     source = _source(original_file_path=file_path)
     tables, _ = parse_manifest({"sources": {"x": source}}, [source_path])
     assert [t.name for t in tables] == ["t"]
 
 
 def test_path_matching_respects_directory_boundaries() -> None:
+    """A source path does not match a directory with a longer name."""
     sources = {
         "x": _source(original_file_path="models/staging_old/s.yml"),
         "y": _source(name="u", original_file_path="models/staging/s.yml"),
@@ -218,6 +228,7 @@ def test_path_matching_respects_directory_boundaries() -> None:
     [{}, {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v11.json"}],
 )
 def test_rejects_unsupported_schema(tmp_path: Path, metadata: Json) -> None:
+    """Only manifest v12 loads."""
     path = tmp_path / "manifest.json"
     _ = path.write_text(json.dumps({"metadata": metadata, "sources": {}}))
     with pytest.raises(ManifestError, match="unsupported manifest schema"):
@@ -225,6 +236,8 @@ def test_rejects_unsupported_schema(tmp_path: Path, metadata: Json) -> None:
 
 
 def test_unique_combination_of_columns() -> None:
+    """Only the dbt_utils or unpackaged test becomes a unique set."""
+
     def combination(namespace: str | None, columns: list[str]) -> Json:
         return {
             "resource_type": "test",
@@ -264,6 +277,7 @@ def test_unique_combination_of_columns() -> None:
     ],
 )
 def test_upstream_name(code: str, upstream: str | None) -> None:
+    """Renames and casts pass a column through, but expressions do not."""
     assert upstream_name(code, "customer_id") == upstream
 
 
@@ -284,6 +298,7 @@ def _model_test(name: str, model: str, column: str | None, **kwargs: object) -> 
 
 
 def test_model_tests_trace_to_sources() -> None:
+    """Model tests apply to the source column behind the model column."""
     columns: dict[str, object] = {
         "id": {"name": "id", "data_type": "int"},
         "kind": {"name": "kind", "data_type": "varchar"},

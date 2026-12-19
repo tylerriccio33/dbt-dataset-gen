@@ -7,7 +7,7 @@ class ManifestError(DatasetGenError):
 
 
 class ImpossibleConstraintError(DatasetGenError):
-    """The declared constraints cannot all be satisfied."""
+    """No data can satisfy all the declared constraints."""
 
 
 class CyclicRelationshipError(DatasetGenError):
@@ -19,15 +19,15 @@ class DatasetGenWarning(UserWarning):
 
 
 class UntypedColumnWarning(DatasetGenWarning):
-    """A column has no data_type; its type was inferred from the name."""
+    """A column has no data_type, so its name decides the type."""
 
 
 class UnknownTypeWarning(DatasetGenWarning):
-    """A data_type could not be parsed; VARCHAR was used."""
+    """The parser does not know a data_type, so the column falls back to VARCHAR."""
 
 
 class UnsupportedTestWarning(DatasetGenWarning):
-    """A test is not guaranteed by the generator."""
+    """The generator does not guarantee that a test passes."""
 
 
 class UnresolvableRelationshipWarning(DatasetGenWarning):
@@ -35,4 +35,4 @@ class UnresolvableRelationshipWarning(DatasetGenWarning):
 
 
 class CheckConstraintWarning(DatasetGenWarning):
-    """A check constraint could not be fully satisfied."""
+    """Some rows do not satisfy a check constraint."""

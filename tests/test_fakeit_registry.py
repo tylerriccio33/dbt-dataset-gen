@@ -7,6 +7,7 @@ from dbt_dataset_gen.semantics import FAKE_DATE, META_ONLY, RULES
 
 
 def test_registry_matches_extension(conn: duckdb.DuckDBPyConnection) -> None:
+    """The registry lists exactly the functions that fakeit provides."""
     rows = conn.execute(
         "SELECT DISTINCT function_name, return_type FROM duckdb_functions() "
         "WHERE function_name LIKE 'fakeit_%'"
@@ -22,14 +23,15 @@ def test_registry_matches_extension(conn: duckdb.DuckDBPyConnection) -> None:
 
 @pytest.mark.parametrize("name", sorted(REGISTRY))
 def test_every_function_runs(conn: duckdb.DuckDBPyConnection, name: str) -> None:
+    """Each registered call is valid SQL."""
     fn = REGISTRY[name]
-    rows = conn.execute(
-        f"SELECT {fn.call(*('1.0', '2.0')[: len(fn.args)])} FROM range(5)"
-    ).fetchall()
+    call = fn.call(*("1.0", "2.0")[: len(fn.args)])
+    rows = conn.execute(f"SELECT {call} FROM range(5)").fetchall()  # ruff: ignore[suspicious-sql-string-construction]
     assert len(rows) == 5
 
 
 def test_every_function_is_reachable() -> None:
+    """Some column name leads to every useful function."""
     used = {f for rule in RULES for v in rule.variants for f in v.fakeit}
     used |= {rule.ranged for rule in RULES if rule.ranged is not None}
     used |= set(FAKE_DATE.fakeit)
@@ -38,6 +40,7 @@ def test_every_function_is_reachable() -> None:
 
 
 def test_load_errors(fakeit_installed: None, tmp_path: object) -> None:
+    """Load errors mention unsigned extensions only when they apply."""
     del fakeit_installed
     with duckdb.connect() as conn:
         with pytest.raises(DatasetGenError, match="allow_unsigned_extensions"):

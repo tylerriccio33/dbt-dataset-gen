@@ -17,6 +17,7 @@ def column(
     constraints: tuple[Mapping[str, object], ...] = (),
     meta: Mapping[str, object] | None = None,
 ) -> Spec:
+    """Return a manifest column and the tests to attach to it."""
     spec: Column = {
         "name": name,
         "data_type": data_type,
@@ -45,6 +46,7 @@ def _test_node(uid: str, col: str, test: Test) -> dict[str, object]:
 
 
 def write_manifest(path: Path, tables: dict[str, list[Spec]]) -> Path:
+    """Return the path of a new manifest whose source `s` holds `tables`."""
     sources: dict[str, object] = {}
     nodes: dict[str, object] = {}
     for table, columns in tables.items():

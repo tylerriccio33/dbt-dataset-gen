@@ -44,6 +44,8 @@ WORDS = st.text("abcxyz' ", min_size=1, max_size=6)
 
 @dataclass(frozen=True)
 class Case:
+    """One child table, with an optional parent, and its constraints."""
+
     name: str
     data_type: str
     not_null: bool
@@ -58,6 +60,7 @@ class Case:
 
 @st.composite
 def cases(draw: st.DrawFn) -> Case:
+    """Return a mix of type, tests and row counts, feasible or not."""
     data_type = draw(st.sampled_from(sorted(TYPES)))
     accepted: tuple[object, ...] | None = None
     if data_type in {"varchar", "varchar(3)", "char(2)", "text"} and draw(st.booleans()):
@@ -105,7 +108,10 @@ def _run(conn: duckdb.DuckDBPyConnection, case: Case) -> None:
         )
 
 
-def _count(conn: duckdb.DuckDBPyConnection, sql: str) -> int:
+def _select(
+    conn: duckdb.DuckDBPyConnection, expr: str, table: str = "child", where: str = "TRUE"
+) -> int:
+    sql = f"SELECT {expr} FROM raw.{table} WHERE {where}"  # ruff: ignore[suspicious-sql-string-construction]
     value: object = conn.execute(sql).fetchall()[0][0]
     return int(str(value))
 
@@ -141,13 +147,13 @@ def _expected_infeasible(conn: duckdb.DuckDBPyConnection, case: Case) -> bool:
         filters.append(f"length(key) <= {length}")
     if accepted is not None:
         filters.append(f"key IN ({', '.join(literal(v) for v in accepted)})")
-    where = " AND ".join(filters)
-    usable = _count(conn, f"SELECT count(DISTINCT key) FROM raw.parent WHERE {where}")
+    usable = _select(conn, "count(DISTINCT key)", "parent", " AND ".join(filters))
     return usable < (case.rows if case.unique else 1)
 
 
 @given(cases())
 def test_generated_data_respects_metadata(fakeit_installed: None, case: Case) -> None:
+    """Feasible cases meet every constraint, and only infeasible ones fail."""
     del fakeit_installed
     with duckdb.connect() as conn:
         try:
@@ -157,25 +163,22 @@ def test_generated_data_respects_metadata(fakeit_installed: None, case: Case) ->
             return
         assert not _expected_infeasible(conn, case)
         col = f'"{case.name}"'
-        assert _count(conn, "SELECT count(*) FROM raw.child") == case.rows
+        assert _select(conn, "count(*)") == case.rows
         data_type: object = conn.execute(
             "SELECT data_type FROM information_schema.columns WHERE table_name = 'child'"
         ).fetchall()[0][0]
         assert data_type == TYPES[case.data_type][0]
         if case.not_null:
-            assert _count(conn, f"SELECT count(*) FROM raw.child WHERE {col} IS NULL") == 0
+            assert _select(conn, "count(*)", where=f"{col} IS NULL") == 0
         if case.unique:
-            assert _count(conn, f"SELECT count({col}) - count(DISTINCT {col}) FROM raw.child") == 0
+            assert _select(conn, f"count({col}) - count(DISTINCT {col})") == 0
         length = LENGTHS.get(case.data_type)
         if length is not None:
-            assert _count(conn, f"SELECT coalesce(max(length({col})), 0) FROM raw.child") <= length
+            assert _select(conn, f"coalesce(max(length({col})), 0)") <= length
         if case.accepted is not None:
             values = ", ".join(literal(v) for v in case.accepted)
-            bad = f"SELECT count(*) FROM raw.child WHERE {col} NOT IN ({values})"
-            assert _count(conn, bad) == 0
+            assert _select(conn, "count(*)", where=f"{col} NOT IN ({values})") == 0
         if case.fk:
-            orphans = (
-                f"SELECT count(*) FROM raw.child c LEFT JOIN raw.parent p ON c.{col} = p.key "
-                f"WHERE c.{col} IS NOT NULL AND p.key IS NULL"
-            )
-            assert _count(conn, orphans) == 0
+            keys = "SELECT key FROM raw.parent WHERE key IS NOT NULL"
+            orphan = f"{col} IS NOT NULL AND {col} NOT IN ({keys})"
+            assert _select(conn, "count(*)", where=orphan) == 0

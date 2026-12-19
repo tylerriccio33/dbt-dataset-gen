@@ -22,6 +22,7 @@ def _count(conn: duckdb.DuckDBPyConnection, sql: str) -> int:
 
 
 def test_file_target_and_report(tmp_path: Path) -> None:
+    """A file target holds the rows that the report describes."""
     project = tmp_path / "project"
     (project / "target").mkdir(parents=True)
     _ = write_manifest(
@@ -42,6 +43,7 @@ def test_file_target_and_report(tmp_path: Path) -> None:
 
 
 def test_checks(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    """New rows replace those that fail a check, with a warning if too few remain."""
     manifest = write_manifest(
         tmp_path,
         {
@@ -78,6 +80,7 @@ def test_checks(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def test_check_broken_by_uniqueness(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    """A sequence that replaces checked values triggers a warning."""
     check = {"type": "check", "expression": "id > 1000"}
     manifest = write_manifest(
         tmp_path,
@@ -100,6 +103,7 @@ def test_check_broken_by_uniqueness(tmp_path: Path, conn: duckdb.DuckDBPyConnect
 def test_unique_short_strings_fall_back_to_suffixes(
     tmp_path: Path, conn: duckdb.DuckDBPyConnection
 ) -> None:
+    """Short unique strings use every available suffix."""
     manifest = write_manifest(
         tmp_path,
         {
@@ -116,6 +120,7 @@ def test_unique_short_strings_fall_back_to_suffixes(
 
 
 def test_unique_foreign_key(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    """A unique foreign key never repeats a parent, and needs enough parents."""
     manifest = write_manifest(
         tmp_path,
         {
@@ -139,6 +144,7 @@ def test_unique_foreign_key(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> 
 
 
 def test_duckdb_errors_are_wrapped(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    """DuckDB errors surface as DatasetGenError."""
     bad = {"type": "check", "expression": "no_such_column > 0"}
     manifest = write_manifest(tmp_path, {"t": [column("a", "integer", constraints=(bad,))]})
     with pytest.raises(DatasetGenError, match="DuckDB failed"):
@@ -146,6 +152,7 @@ def test_duckdb_errors_are_wrapped(tmp_path: Path, conn: duckdb.DuckDBPyConnecti
 
 
 def test_validate_catches_bugs(conn: duckdb.DuckDBPyConnection) -> None:
+    """Validation rejects nulls and long strings."""
     table = SourceTable(
         "source.p.s.t", "s", "t", "raw", "t", (ColumnSpec("a", "varchar(1)", not_null=True),)
     )
@@ -159,6 +166,7 @@ def test_validate_catches_bugs(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def test_accepted_values_and_filtered_keys(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    """Foreign keys keep only parent values that the child accepts."""
     relationship = ("relationships", {"to": "source('s', 'parent')", "field": "code"})
     manifest = write_manifest(
         tmp_path,
@@ -188,6 +196,7 @@ def test_accepted_values_and_filtered_keys(tmp_path: Path, conn: duckdb.DuckDBPy
 
 
 def test_validate_reports_orphans_and_bad_values(conn: duckdb.DuckDBPyConnection) -> None:
+    """Validation names each broken column rule."""
     parent = SourceTable("source.p.s.p", "s", "p", "raw", "p", (ColumnSpec("id", "int"),))
     child = SourceTable(
         "source.p.s.c",
@@ -230,14 +239,16 @@ UNIQUE_TYPES = [
 
 
 def test_unique_sequences_for_every_family(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    """Every type family has a sequence of distinct values."""
     columns = [column(f"c{i}", t, tests=("unique", "not_null")) for i, t in enumerate(UNIQUE_TYPES)]
     manifest = write_manifest(tmp_path, {"t": columns})
     _ = generate(target=conn, manifest_path=manifest, rows=150)
     for i in range(len(UNIQUE_TYPES)):
-        assert _count(conn, f"SELECT count(DISTINCT c{i}) FROM raw.t") == 150
+        assert _count(conn, f"SELECT count(DISTINCT c{i}) FROM raw.t") == 150  # ruff: ignore[suspicious-sql-string-construction]
 
 
 def test_lifecycle_dates_are_ordered(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
+    """Start, effective and end dates come out in order."""
     manifest = write_manifest(
         tmp_path,
         {
@@ -267,6 +278,7 @@ def test_lifecycle_dates_are_ordered(tmp_path: Path, conn: duckdb.DuckDBPyConnec
 
 
 def test_validate_catches_misordered_dates(conn: duckdb.DuckDBPyConnection) -> None:
+    """Validation rejects an end date before its start date."""
     table = SourceTable(
         "source.p.s.t",
         "s",

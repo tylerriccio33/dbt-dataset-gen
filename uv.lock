@@ -1,6 +1,10 @@
 version = 1
 revision = 3
 requires-python = ">=3.12"
+resolution-markers = [
+    "python_full_version >= '3.13'",
+    "python_full_version < '3.13'",
+]
 
 [[package]]
 name = "agate"
@@ -448,10 +452,10 @@ dev = [
     { name = "dbt-duckdb", specifier = ">=1.9" },
     { name = "hypothesis", specifier = ">=6.100" },
     { name = "pre-commit", specifier = ">=4.0" },
-    { name = "pyrefly", specifier = ">=0.40" },
+    { name = "pyrefly", specifier = ">=1.5" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-cov", specifier = ">=6.0" },
-    { name = "ruff", specifier = ">=0.9" },
+    { name = "ruff", specifier = ">=0.17.7" },
 ]
 
 [[package]]

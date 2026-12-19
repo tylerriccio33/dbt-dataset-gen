@@ -17,6 +17,8 @@ META_ONLY = frozenset({"fakeit_bool", "fakeit_generator_generate"})
 
 @dataclass(frozen=True)
 class Generator:
+    """A SQL expression that makes one value, with the longest and largest value it yields."""
+
     name: str
     sql: str
     max_len: int | None = None
@@ -24,6 +26,7 @@ class Generator:
     fakeit: tuple[str, ...] = ()
 
     def fits(self, sql_type: SqlType) -> bool:
+        """Return whether every generated value fits `sql_type`."""
         match sql_type.family:
             case F.STRING:
                 return (
@@ -42,6 +45,8 @@ class Generator:
 
 @dataclass(frozen=True)
 class Rule:
+    """Column names and type families that map to generators, best variant first."""
+
     pattern: re.Pattern[str]
     families: frozenset[Family]
     variants: tuple[Generator, ...]
@@ -49,11 +54,13 @@ class Rule:
 
 
 def fake(name: str, max_abs: float | None = None) -> Generator:
+    """Return a generator that calls one fakeit function."""
     fn = lookup(name)
     return Generator(fn.name, fn.call(), fn.max_len, max_abs, (fn.name,))
 
 
 def pick(*names: str) -> Generator:
+    """Return a generator that calls a random one of several fakeit functions."""
     fns = [lookup(n) for n in names]
     calls = ", ".join(fn.call() for fn in fns)
     return Generator(
@@ -67,6 +74,7 @@ def pick(*names: str) -> Generator:
 def native(
     name: str, sql: str, max_len: int | None = None, max_abs: float | None = None
 ) -> Generator:
+    """Return a generator that uses plain SQL instead of fakeit."""
     return Generator(name, sql, max_len, max_abs)
 
 
@@ -367,8 +375,9 @@ _ABBREVIATIONS = {"nm": "name", "txt": "text", "cat": "category", "cnt": "count"
 
 
 def normalize(name: str) -> str:
+    """Return `name` in snake case, with warehouse abbreviations expanded."""
     snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
-    tokens = [t for t in re.split(r"[^a-z0-9]+", snake.lower()) if t != ""]
+    tokens = [t for t in re.split(r"[^a-z0-9]+", snake.lower()) if len(t) > 0]
     return "_".join(
         t if tokens[i + 1 : i + 2] == ["breed"] else _ABBREVIATIONS.get(t, t)
         for i, t in enumerate(tokens)
@@ -391,6 +400,7 @@ _GUESSES: tuple[tuple[str, SqlType], ...] = (
 
 
 def infer_type(name: str) -> SqlType:
+    """Return the most likely type for a column that declares none."""
     norm = normalize(name)
     for pattern, sql_type in _GUESSES:
         if re.search(pattern, norm) is not None:
@@ -399,6 +409,7 @@ def infer_type(name: str) -> SqlType:
 
 
 def choose(name: str, sql_type: SqlType, meta: ColumnMeta) -> Generator:
+    """Return the generator for a column: its meta override, a name rule or the fallback."""
     if meta.fakeit is not None:
         return _override(meta.fakeit, meta)
     norm = normalize(name)
@@ -457,6 +468,7 @@ _FALLBACKS = {
 
 
 def fallback(sql_type: SqlType, meta: ColumnMeta) -> Generator:
+    """Return a generator for a column whose name matches no rule."""
     if sql_type.family in {F.INT, F.DECIMAL}:
         return _bounded_number(sql_type, meta)
     if sql_type.family == F.FLOAT:
