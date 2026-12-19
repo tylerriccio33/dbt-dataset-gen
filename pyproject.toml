@@ -27,7 +27,14 @@ dev = [
     "pytest>=8.3",
     "pytest-cov>=6.0",
     "ruff>=0.17.7",
+    "slop-lint",
+    "type-crap; python_version >= '3.13'",
 ]
+
+# Neither linter is on PyPI, so pin the commit.
+[tool.uv.sources]
+slop-lint = { git = "https://github.com/tylerriccio33/slop-lint", rev = "b3a7271cf7f53a0c9a43b548cce13b9a18bf2102" }
+type-crap = { git = "https://github.com/tylerriccio33/type-crap", rev = "7cdc1a3ba99466b1032d07dca4af7b60eb0db9c4" }
 
 [tool.ruff]
 line-length = 100
@@ -98,3 +105,6 @@ search-path = [".", "src"]
 preset = "all"
 check-unannotated-defs = true
 infer-with-first-use = false
+
+[tool.slop-lint]
+exclude = ["tests/fixtures/**"]

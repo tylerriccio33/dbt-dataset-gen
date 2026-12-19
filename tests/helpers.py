@@ -46,7 +46,7 @@ def _test_node(uid: str, col: str, test: Test) -> dict[str, object]:
 
 
 def write_manifest(path: Path, tables: dict[str, list[Spec]]) -> Path:
-    """Return the path of a new manifest whose source `s` holds `tables`."""
+    """Return the path of a written manifest whose source `s` holds `tables`."""
     sources: dict[str, object] = {}
     nodes: dict[str, object] = {}
     for table, columns in tables.items():
