@@ -17,6 +17,8 @@ type SourceIndex = Mapping[tuple[str, str], str]
 
 @dataclass(frozen=True)
 class Relationship:
+    """A foreign key: the `to` text, its field and the parent id if the target is a source."""
+
     to: str
     field: str
     parent: str | None
@@ -24,6 +26,8 @@ class Relationship:
 
 @dataclass(frozen=True)
 class ColumnMeta:
+    """Options from a column's `meta.dataset_gen`."""
+
     fakeit: str | None = None
     null_rate: float | None = None
     min: float | None = None
@@ -32,6 +36,8 @@ class ColumnMeta:
 
 @dataclass(frozen=True)
 class ColumnSpec:
+    """What the tests, constraints and meta require of a column."""
+
     name: str
     data_type: str | None = None
     not_null: bool = False
@@ -45,6 +51,8 @@ class ColumnSpec:
 
 @dataclass(frozen=True)
 class SourceTable:
+    """A dbt source table and the requirements on its columns."""
+
     unique_id: str
     source_name: str
     name: str
@@ -56,12 +64,21 @@ class SourceTable:
 
     @property
     def key(self) -> str:
+        """The `source_name.table_name` that users see."""
         return f"{self.source_name}.{self.name}"
 
 
 def load_manifest(
     path: Path, source_paths: Sequence[str]
 ) -> tuple[list[SourceTable], list[DatasetGenWarning]]:
+    """Read the manifest at `path`.
+
+    Returns:
+        The sources under `source_paths`, and a warning per unsupported test.
+
+    Raises:
+        ManifestError: If the file is unreadable or has another schema version.
+    """
     try:
         raw: object = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -81,6 +98,14 @@ def load_manifest(
 def parse_manifest(
     manifest: Json, source_paths: Sequence[str]
 ) -> tuple[list[SourceTable], list[DatasetGenWarning]]:
+    """Collect the sources under `source_paths` with their tests and constraints.
+
+    Returns:
+        The sources, and a warning per unsupported test.
+
+    Raises:
+        ManifestError: If the manifest has the wrong shape or no source matches.
+    """
     sources = {k: _obj(v, k) for k, v in _obj(manifest.get("sources"), "sources").items()}
     index = {(_str(s, "source_name"), _str(s, "name")): uid for uid, s in sources.items()}
     prefixes = [_normalize(p) for p in source_paths]
@@ -98,7 +123,9 @@ def parse_manifest(
     ctx = _Context(selected, index, sources, _Lineage(models), [])
     for uid, node in nodes.items():
         if node.get("resource_type") == "test":
-            _apply_test(uid, node, ctx)
+            test = _read_test(uid, node, ctx)
+            if test is not None:
+                _apply_test(test, ctx)
     return [b.build() for b in selected.values()], ctx.warnings
 
 
@@ -113,6 +140,7 @@ def _under(path: str, prefixes: Sequence[str]) -> bool:
 
 
 def resolve_to(to: str, index: SourceIndex) -> str | None:
+    """Return the id of the source that a `source(...)` call names, if the manifest has it."""
     match = _SOURCE_CALL.search(to)
     if match is None:
         return None
@@ -153,26 +181,19 @@ class _Builder:
         self.columns[name] = ColumnSpec(name)
         return self.columns[name]
 
-    def update(  # noqa: PLR0913 - keyword-only flags merged into the column
-        self,
-        name: str,
-        *,
-        not_null: bool = False,
-        unique: bool = False,
-        primary_key: bool = False,
-        accepted_values: tuple[object, ...] | None = None,
-        relationship: Relationship | None = None,
-        check: str | None = None,
-    ) -> None:
-        col = self.column(name)
+    def merge(self, spec: ColumnSpec) -> None:
+        """Add the requirements in `spec` to the column with its name."""
+        col = self.column(spec.name)
         self.columns[col.name] = replace(
             col,
-            not_null=col.not_null or not_null,
-            unique=col.unique or unique,
-            primary_key=col.primary_key or primary_key,
-            accepted_values=col.accepted_values if accepted_values is None else accepted_values,
-            relationship=col.relationship if relationship is None else relationship,
-            checks=col.checks if check is None else (*col.checks, check),
+            not_null=col.not_null or spec.not_null,
+            unique=col.unique or spec.unique,
+            primary_key=col.primary_key or spec.primary_key,
+            accepted_values=(
+                col.accepted_values if spec.accepted_values is None else spec.accepted_values
+            ),
+            relationship=col.relationship if spec.relationship is None else spec.relationship,
+            checks=(*col.checks, *spec.checks),
         )
 
     def constrain(self, columns: list[str], constraint: Json) -> None:
@@ -180,13 +201,13 @@ class _Builder:
         if kind == "check":
             expression = _str(constraint, "expression")
             if len(columns) == 1:
-                self.update(columns[0], check=expression)
+                self.merge(ColumnSpec(columns[0], checks=(expression,)))
             else:
                 self.checks.append(expression)
         elif kind in {"primary_key", "unique"} and len(columns) > 1:
             self.unique_set(columns)
             for name in columns:
-                self.update(name, not_null=kind == "primary_key")
+                self.merge(ColumnSpec(name, not_null=kind == "primary_key"))
         elif kind == "foreign_key" and len(columns) == 1:
             to = _str(constraint, "to")
             to_columns = _list(constraint.get("to_columns", []), "to_columns")
@@ -195,14 +216,16 @@ class _Builder:
                 raise ManifestError(msg)
             target = _as_str(to_columns[0], "to_columns")
             rel = Relationship(to, target, resolve_to(to, self.index))
-            self.update(columns[0], relationship=rel)
+            self.merge(ColumnSpec(columns[0], relationship=rel))
         elif kind in {"not_null", "unique", "primary_key"}:
             for name in columns:
-                self.update(
-                    name,
-                    not_null=kind != "unique",
-                    unique=kind != "not_null",
-                    primary_key=kind == "primary_key",
+                self.merge(
+                    ColumnSpec(
+                        name,
+                        not_null=kind != "unique",
+                        unique=kind != "not_null",
+                        primary_key=kind == "primary_key",
+                    )
                 )
 
     def unique_set(self, columns: Sequence[str]) -> None:
@@ -230,7 +253,7 @@ _EXPRESSION = (
 
 
 def upstream_name(code: str, column: str) -> str | None:
-    """The upstream column a model column passes through, or None if it is computed."""
+    """Return the upstream column a model column passes through, or None for an expression."""
     col = rf'"?{re.escape(column)}"?'
     alias = re.search(
         rf"(?:^|,|\bselect\b)\s*{_EXPRESSION}\s+as\s+{col}\s*(?:,|$|\bfrom\b)", code, _FLAGS
@@ -283,7 +306,23 @@ class _Context:
     warnings: list[DatasetGenWarning]
 
 
-def _apply_test(uid: str, node: Json, ctx: _Context) -> None:
+@dataclass(frozen=True)
+class _Test:
+    """A dbt test whose `owner`, a source or a model, traces back to a selected `source`."""
+
+    uid: str
+    node: Json
+    nodes: list[str]
+    name: object
+    namespace: object
+    kwargs: Json
+    parent: str | None
+    owner: str
+    source: str
+
+
+def _read_test(uid: str, node: Json, ctx: _Context) -> _Test | None:
+    """Return the test, or None if it does not cover a selected source."""
     depends = _obj(node.get("depends_on", {}), f"{uid}.depends_on")
     nodes = [_as_str(n, f"{uid}.depends_on") for n in _list(depends.get("nodes", []), uid)]
     metadata = node.get("test_metadata")
@@ -293,55 +332,73 @@ def _apply_test(uid: str, node: Json, ctx: _Context) -> None:
     parent = resolve_to(to, ctx.index) if isinstance(to, str) else None
     owner = _owner(node, nodes, parent)
     source = None if owner is None else ctx.lineage.root(owner)
-    if owner is None or source not in ctx.selected:
-        return
-    table = ctx.selected[source]
-    name = meta.get("name")
-    column = node.get("column_name")
-    if column is None:
-        column = kwargs.get("column_name")
-    namespace = meta.get("namespace")
-    if name == "unique_combination_of_columns" and namespace in {None, "dbt_utils"}:
-        combination = _list(kwargs.get("combination_of_columns"), f"{uid}.combination_of_columns")
-        traced = [
-            ctx.lineage.trace(owner, _as_str(c, f"{uid}.combination_of_columns"))
-            for c in combination
-        ]
-        if any(t is None for t in traced):
-            ctx.warnings.append(UnsupportedTestWarning(f"{uid}: cannot trace columns to {source}"))
-        else:
-            table.unique_set([t[1] for t in traced if t is not None])
-        return
-    if name not in SUPPORTED_TESTS or namespace not in {None, "dbt"}:
-        ctx.warnings.append(UnsupportedTestWarning(f"{uid}: this test is not guaranteed"))
-        return
-    if not isinstance(column, str):
-        ctx.warnings.append(UnsupportedTestWarning(f"{uid}: test has no column"))
-        return
-    traced = ctx.lineage.trace(owner, column)
-    if traced is None:
-        msg = f"{uid}: {owner}.{column} is computed, not passed through from {source}"
-        ctx.warnings.append(UnsupportedTestWarning(msg))
-    elif name == "relationships":
-        to_text, field = _str(kwargs, "to"), _str(kwargs, "field")
-        relationship = (
-            Relationship(to_text, field, parent)
-            if parent is not None
-            else _relationship(ctx, owner, nodes, to_text, field)
-        )
-        table.update(traced[1], relationship=relationship)
-    elif name == "accepted_values":
-        values = _list(kwargs.get("values"), f"{uid}.values")
-        table.update(traced[1], accepted_values=tuple(values))
+    if owner is None or source is None or source not in ctx.selected:
+        return None
+    return _Test(
+        uid=uid,
+        node=node,
+        nodes=nodes,
+        name=meta.get("name"),
+        namespace=meta.get("namespace"),
+        kwargs=kwargs,
+        parent=parent,
+        owner=owner,
+        source=source,
+    )
+
+
+def _apply_test(test: _Test, ctx: _Context) -> None:
+    if test.name == "unique_combination_of_columns" and test.namespace in {None, "dbt_utils"}:
+        _apply_combination(test, ctx)
+    elif test.name in SUPPORTED_TESTS and test.namespace in {None, "dbt"}:
+        _apply_column_test(test, ctx)
     else:
-        table.update(traced[1], not_null=name == "not_null", unique=name == "unique")
+        ctx.warnings.append(UnsupportedTestWarning(f"{test.uid}: this test is not guaranteed"))
 
 
-def _relationship(ctx: _Context, owner: str, nodes: list[str], to: str, field: str) -> Relationship:
-    """Resolve a relationship to a model by tracing its field back to a source column."""
-    models = [n for n in nodes if n in ctx.lineage.models and n != owner]
-    if len(models) == 0 and owner in ctx.lineage.models:
-        models = [owner]
+def _apply_combination(test: _Test, ctx: _Context) -> None:
+    where = f"{test.uid}.combination_of_columns"
+    combination = _list(test.kwargs.get("combination_of_columns"), where)
+    traced = [ctx.lineage.trace(test.owner, _as_str(c, where)) for c in combination]
+    if any(t is None for t in traced):
+        msg = f"{test.uid}: cannot trace columns to {test.source}"
+        ctx.warnings.append(UnsupportedTestWarning(msg))
+    else:
+        ctx.selected[test.source].unique_set([t[1] for t in traced if t is not None])
+
+
+def _apply_column_test(test: _Test, ctx: _Context) -> None:
+    column = test.node.get("column_name")
+    if column is None:
+        column = test.kwargs.get("column_name")
+    if not isinstance(column, str):
+        ctx.warnings.append(UnsupportedTestWarning(f"{test.uid}: test has no column"))
+        return
+    traced = ctx.lineage.trace(test.owner, column)
+    if traced is None:
+        msg = (
+            f"{test.uid}: {test.owner}.{column} is computed, not passed through from {test.source}"
+        )
+        ctx.warnings.append(UnsupportedTestWarning(msg))
+        return
+    if test.name == "relationships":
+        spec = ColumnSpec(traced[1], relationship=_relationship(test, ctx))
+    elif test.name == "accepted_values":
+        values = _list(test.kwargs.get("values"), f"{test.uid}.values")
+        spec = ColumnSpec(traced[1], accepted_values=tuple(values))
+    else:
+        spec = ColumnSpec(traced[1], not_null=test.name == "not_null", unique=test.name == "unique")
+    ctx.selected[test.source].merge(spec)
+
+
+def _relationship(test: _Test, ctx: _Context) -> Relationship:
+    """Return the test's relationship, with a model's field traced back to a source column."""
+    to, field = _str(test.kwargs, "to"), _str(test.kwargs, "field")
+    if test.parent is not None:
+        return Relationship(to, field, test.parent)
+    models = [n for n in test.nodes if n in ctx.lineage.models and n != test.owner]
+    if len(models) == 0 and test.owner in ctx.lineage.models:
+        models = [test.owner]
     traced = ctx.lineage.trace(models[0], field) if len(models) == 1 else None
     if traced is None:
         return Relationship(to, field, None)
