@@ -1,5 +1,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from operator import itemgetter
 
 from dbt_dataset_gen.errors import (
     CyclicRelationshipError,
@@ -23,6 +24,8 @@ _DATE_CAPACITY = 1_000_000
 
 @dataclass(frozen=True)
 class ForeignKey:
+    """The parent column to sample from; `keys_sql` lists its usable values as `keys`."""
+
     parent: str
     field: str
     alias: str
@@ -32,6 +35,12 @@ class ForeignKey:
 
 @dataclass(frozen=True)
 class ColumnPlan:
+    """The SQL that generates a column.
+
+    `expr` makes a candidate value. `unique_sql` replaces duplicates of it, and `force_sql`
+    replaces every value when `unique_sql` is not enough.
+    """
+
     name: str
     sql_type: SqlType
     generator: str
@@ -46,6 +55,8 @@ class ColumnPlan:
 
 @dataclass(frozen=True)
 class TablePlan:
+    """Everything needed to create, fill and validate one table."""
+
     table: SourceTable
     rows: int
     columns: tuple[ColumnPlan, ...]
@@ -56,6 +67,7 @@ class TablePlan:
 
     @property
     def target(self) -> str:
+        """The quoted name of the table to write."""
         return qualified(self.table.schema, self.table.identifier)
 
 
@@ -65,7 +77,14 @@ def plan(
     rows_per_table: Mapping[str, int] | None,
     null_rate: float,
 ) -> tuple[list[TablePlan], list[DatasetGenWarning]]:
-    """Turn source specs into ordered, feasibility-checked generation plans."""
+    """Turn source specs into feasible plans.
+
+    Returns:
+        The plans, parents first, and a warning for each guess or dropped relationship.
+
+    Raises:
+        DatasetGenError: If an argument is invalid.
+    """
     overrides = dict(rows_per_table) if rows_per_table is not None else {}
     keys = {t.key for t in tables}
     unknown = sorted(set(overrides) - keys)
@@ -81,14 +100,23 @@ def plan(
         raise DatasetGenError(msg)
     warnings: list[DatasetGenWarning] = []
     by_id = {t.unique_id: _resolve_relationships(t, tables, warnings) for t in tables}
-    plans = [
-        _plan_table(by_id[uid], by_id, counts, null_rate, warnings)
-        for uid in topological_order(list(by_id.values()))
-    ]
+    plans: list[TablePlan] = []
+    for uid in topological_order(list(by_id.values())):
+        table = by_id[uid]
+        types = {c.name: resolve_type(table, c, warnings) for c in table.columns}
+        plans.append(_plan_table(_Scope(table, types, by_id, counts), null_rate))
     return plans, warnings
 
 
 def topological_order(tables: Sequence[SourceTable]) -> list[str]:
+    """Sort tables so that parents come before their children.
+
+    Returns:
+        The table ids.
+
+    Raises:
+        CyclicRelationshipError: If tables reference each other in a cycle.
+    """
     parents = {
         t.unique_id: {
             c.relationship.parent
@@ -136,6 +164,7 @@ def _find(columns: Sequence[ColumnSpec], name: str) -> ColumnSpec | None:
 
 
 def resolve_type(table: SourceTable, col: ColumnSpec, warnings: list[DatasetGenWarning]) -> SqlType:
+    """Return the declared type, or warn and return a guess."""
     where = f"{table.key}.{col.name}"
     if col.data_type is None:
         inferred = infer_type(col.name)
@@ -151,56 +180,49 @@ def resolve_type(table: SourceTable, col: ColumnSpec, warnings: list[DatasetGenW
     return parsed
 
 
-def _plan_table(
-    table: SourceTable,
-    by_id: Mapping[str, SourceTable],
-    counts: Mapping[str, int],
-    null_rate: float,
-    warnings: list[DatasetGenWarning],
-) -> TablePlan:
-    rows = counts[table.unique_id]
-    types = {c.name: resolve_type(table, c, warnings) for c in table.columns}
-    unique_names, partitions, keyed = _unique_sets(table, by_id, counts, types, rows)
-    columns: list[ColumnPlan] = []
-    for index, spec in enumerate(table.columns):
-        col = replace(spec, not_null=True) if spec.name in keyed else spec
-        sql_type = types[col.name]
-        unique = col.name in unique_names
-        accepted = _accepted(table, col, sql_type)
-        capacity = _capacity(sql_type, accepted)
-        if unique and capacity < rows:
-            msg = (
-                f"{table.key}.{col.name} must be unique but only {capacity} distinct values fit "
-                f"{sql_type.sql}{' with its accepted_values' if accepted is not None else ''}; "
-                f"rows={rows}"
-            )
-            raise ImpossibleConstraintError(msg)
-        fk = None
-        if col.relationship is not None and col.relationship.parent is not None:
-            parent = by_id[col.relationship.parent]
-            if counts[parent.unique_id] == 0 and rows > 0:
-                msg = f"{table.key}.{col.name} references {parent.key}, which has 0 rows"
-                raise ImpossibleConstraintError(msg)
-            fk = ForeignKey(
-                parent.key,
-                col.relationship.field,
-                f"__fk_{index}",
-                unique,
-                _keys_sql(parent, col.relationship.field, sql_type, accepted, unique=unique),
-            )
-        columns.append(
-            _plan_column(
-                col,
-                sql_type,
-                rows=rows,
-                null_rate=null_rate,
-                unique=unique,
-                fk=fk,
-                accepted=accepted,
-                partition=partitions.get(col.name),
-            )
-        )
-    checks = tuple(c for col in table.columns for c in col.checks) + table.checks
+@dataclass(frozen=True)
+class _Scope:
+    """A table to plan, with the sources and row counts it can refer to."""
+
+    table: SourceTable
+    types: Mapping[str, SqlType]
+    by_id: Mapping[str, SourceTable]
+    counts: Mapping[str, int]
+
+    @property
+    def rows(self) -> int:
+        return self.counts[self.table.unique_id]
+
+
+@dataclass(frozen=True)
+class _Keys:
+    """How the unique sets hold: distinct columns, numbered columns and NOT NULL columns.
+
+    `partitions` maps a numbered column to the columns it restarts for.
+    """
+
+    unique: set[str]
+    partitions: dict[str, tuple[str, ...]]
+    not_null: set[str]
+
+
+@dataclass(frozen=True)
+class _Draft:
+    """The resolved requirements on a column, before the choice of SQL."""
+
+    spec: ColumnSpec
+    sql_type: SqlType
+    rows: int
+    unique: bool
+    accepted: tuple[str, ...] | None
+    fk: ForeignKey | None
+    partition: tuple[str, ...] | None
+
+
+def _plan_table(scope: _Scope, null_rate: float) -> TablePlan:
+    table = scope.table
+    keys = _unique_sets(scope)
+    columns = [_plan_column(_draft(scope, spec, keys), null_rate) for spec in table.columns]
     pks = [c.name for c in table.columns if c.primary_key]
     overridden = {c.name for c in table.columns if c.meta.fakeit is not None}
     orderings = _orderings(columns, overridden)
@@ -212,17 +234,54 @@ def _plan_table(
         for c in columns
     )
     return TablePlan(
-        table,
-        rows,
-        labelled,
-        checks,
-        pks[0] if len(pks) == 1 else None,
-        table.unique_sets,
-        orderings,
+        table=table,
+        rows=scope.rows,
+        columns=labelled,
+        checks=tuple(c for col in table.columns for c in col.checks) + table.checks,
+        primary_key=pks[0] if len(pks) == 1 else None,
+        unique_sets=table.unique_sets,
+        orderings=orderings,
     )
 
 
-# Lifecycle words, by stage; columns sharing the rest of their name are kept in stage order.
+def _draft(scope: _Scope, spec: ColumnSpec, keys: _Keys) -> _Draft:
+    sql_type = scope.types[spec.name]
+    accepted = _accepted(scope.table, spec, sql_type)
+    draft = _Draft(
+        spec=replace(spec, not_null=True) if spec.name in keys.not_null else spec,
+        sql_type=sql_type,
+        rows=scope.rows,
+        unique=spec.name in keys.unique,
+        accepted=accepted,
+        fk=None,
+        partition=keys.partitions.get(spec.name),
+    )
+    capacity = _capacity(sql_type, accepted)
+    if draft.unique and capacity < scope.rows:
+        msg = (
+            f"{scope.table.key}.{spec.name} must be unique but only {capacity} distinct values fit "
+            f"{sql_type.sql}{' with its accepted_values' if accepted is not None else ''}; "
+            f"rows={scope.rows}"
+        )
+        raise ImpossibleConstraintError(msg)
+    return replace(draft, fk=_foreign_key(scope, draft))
+
+
+def _foreign_key(scope: _Scope, draft: _Draft) -> ForeignKey | None:
+    rel = draft.spec.relationship
+    if rel is None or rel.parent is None:
+        return None
+    parent = scope.by_id[rel.parent]
+    if scope.counts[parent.unique_id] == 0 and scope.rows > 0:
+        msg = f"{scope.table.key}.{draft.spec.name} references {parent.key}, which has 0 rows"
+        raise ImpossibleConstraintError(msg)
+    index = [c.name for c in scope.table.columns].index(draft.spec.name)
+    return ForeignKey(
+        parent.key, rel.field, f"__fk_{index}", draft.unique, _keys_sql(parent, rel.field, draft)
+    )
+
+
+# Lifecycle words, by stage. Columns that share the rest of their name keep the stage order.
 _STAGES: tuple[dict[str, int], ...] = (
     {
         **dict.fromkeys(("start", "begin", "from", "opened"), 0),
@@ -245,8 +304,10 @@ def _orderings(
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Pair date columns like start_dt/effective_dt/end_dt so later stages never precede earlier.
 
-    Only plainly generated columns are moved; unique, keyed, related and enumerated values are
-    final as generated, so they may only anchor others.
+    Unique, keyed, related and enumerated values are final, so they can only anchor others.
+
+    Returns:
+        Each column to move, with the columns it must follow.
     """
     groups: dict[tuple[int, tuple[str, ...], str], list[tuple[int, ColumnPlan]]] = {}
     for col in columns:
@@ -272,22 +333,20 @@ def _orderings(
             preds = tuple(c.name for r, c in members if r < rank and c.unique_sql is None)
             if movable and len(preds) > 0:
                 orderings.append((rank, col.name, preds))
-    return tuple((name, preds) for _, name, preds in sorted(orderings, key=lambda o: o[0]))
+    return tuple((name, preds) for _, name, preds in sorted(orderings, key=itemgetter(0)))
 
 
-def _unique_sets(
-    table: SourceTable,
-    by_id: Mapping[str, SourceTable],
-    counts: Mapping[str, int],
-    types: Mapping[str, SqlType],
-    rows: int,
-) -> tuple[set[str], dict[str, tuple[str, ...]], set[str]]:
+def _unique_sets(scope: _Scope) -> _Keys:
     """Make each unique set hold by keying it on one column.
 
-    The key column is numbered within each combination of the set's other columns where its
-    type allows, so the others keep a realistic spread; otherwise it is made unique outright.
+    The key column counts up within each combination of the set's other columns, if its type
+    allows. The others then keep a realistic spread. Otherwise the key column itself is unique.
     Key columns are NOT NULL because unique_combination_of_columns groups NULLs together.
+
+    Returns:
+        The columns that carry the unique sets.
     """
+    table = scope.table
     unique_names = {c.name for c in table.columns if c.unique}
     partitions: dict[str, tuple[str, ...]] = {}
     keyed: set[str] = set()
@@ -297,45 +356,37 @@ def _unique_sets(
         if len(whole) > 0 or len(nested) > 0:
             keyed.add([*whole, *nested][0])
             continue
-        name = _pick_unique(table, group, by_id=by_id, counts=counts, types=types, rows=rows)
+        name = _pick_unique(scope, group)
         keyed.add(name)
         if name in partitions:
             del partitions[name]  # keys two sets: make it unique outright
             continue
         unique_names.add(name)
         others = tuple(n for n in group if n != name)
-        # Numbering reads the other columns' generated values, so none may be renumbered too.
+        # Numbering reads the other columns' generated values, so it must not renumber them too.
         linked = {name, *others} & {n for k, v in partitions.items() for n in (k, *v)}
-        if types[name].family not in {F.STRING, F.UUID} and len(others) > 0 and len(linked) == 0:
+        numberable = scope.types[name].family not in {F.STRING, F.UUID}
+        if numberable and len(others) > 0 and len(linked) == 0:
             partitions[name] = others
-    return unique_names - set(partitions), partitions, keyed
+    return _Keys(unique_names - set(partitions), partitions, keyed)
 
 
-def _pick_unique(  # noqa: PLR0913
-    table: SourceTable,
-    group: tuple[str, ...],
-    *,
-    by_id: Mapping[str, SourceTable],
-    counts: Mapping[str, int],
-    types: Mapping[str, SqlType],
-    rows: int,
-) -> str:
-    columns = {c.name: c for c in table.columns}
+def _pick_unique(scope: _Scope, group: tuple[str, ...]) -> str:
+    columns = {c.name: c for c in scope.table.columns}
     for name in group:
         col = columns[name]
         if col.relationship is None:
-            accepted = _accepted(table, col, types[col.name])
-            if _capacity(types[col.name], accepted) >= rows:
-                return col.name
+            accepted = _accepted(scope.table, col, scope.types[name])
+            if _capacity(scope.types[name], accepted) >= scope.rows:
+                return name
     for name in group:
         rel = columns[name].relationship
-        if (
-            rel is not None
-            and rel.parent is not None
-            and counts[by_id[rel.parent].unique_id] >= rows
-        ):
+        if rel is not None and rel.parent is not None and scope.counts[rel.parent] >= scope.rows:
             return name
-    msg = f"{table.key}: no column of unique set {list(group)} can hold {rows} distinct values"
+    msg = (
+        f"{scope.table.key}: no column of unique set {list(group)} can hold "
+        f"{scope.rows} distinct values"
+    )
     raise ImpossibleConstraintError(msg)
 
 
@@ -366,65 +417,65 @@ def _capacity(sql_type: SqlType, accepted: tuple[str, ...] | None) -> int:
     return _FIXED_CAPACITY.get(sql_type.family, _UNLIMITED)
 
 
-def _keys_sql(
-    parent: SourceTable,
-    field: str,
-    sql_type: SqlType,
-    accepted: tuple[str, ...] | None,
-    *,
-    unique: bool,
-) -> str:
+def _keys_sql(parent: SourceTable, field: str, child: _Draft) -> str:
+    sql_type = child.sql_type
     filters = ["k IS NOT NULL"]
     if sql_type.family == F.STRING and sql_type.length is not None:
         filters.append(f"length(k) <= {sql_type.length}")
-    if accepted is not None:
-        filters.append(f"k IN ({', '.join(accepted)})")
-    order = " ORDER BY random()" if unique else ""
+    if child.accepted is not None:
+        filters.append(f"k IN ({', '.join(child.accepted)})")
+    order = " ORDER BY random()" if child.unique else ""
     return (
-        f"SELECT list(k{order}) AS keys FROM (SELECT DISTINCT TRY_CAST({ident(field)} AS "
+        f"SELECT list(k{order}) AS keys FROM (SELECT DISTINCT TRY_CAST({ident(field)} AS "  # ruff: ignore[suspicious-sql-string-construction]
         f"{sql_type.sql}) AS k FROM {qualified(parent.schema, parent.identifier)}) "
         f"WHERE {' AND '.join(filters)}"
     )
 
 
-def _plan_column(  # noqa: PLR0913
-    col: ColumnSpec,
-    sql_type: SqlType,
-    *,
-    rows: int,
-    null_rate: float,
-    unique: bool,
-    fk: ForeignKey | None,
-    accepted: tuple[str, ...] | None,
-    partition: tuple[str, ...] | None = None,
-) -> ColumnPlan:
-    not_null = col.not_null or col.primary_key
-    if fk is not None:
-        label = f"relationship({fk.parent}.{fk.field})"
-        expr = f"{fk.alias}.keys[1 + CAST(floor(random() * len({fk.alias}.keys)) AS BIGINT)]"
-    elif accepted is not None:
-        label = "accepted_values"
-        expr = f"[{', '.join(accepted)}][1 + CAST(floor(random() * {len(accepted)}) AS BIGINT)]"
-    else:
-        generator = choose(col.name, sql_type, col.meta)
-        label = generator.name
-        expr = _fit_length(f"CAST({generator.sql} AS {sql_type.sql})", sql_type)
-    rate = null_rate if col.meta.null_rate is None else col.meta.null_rate
+def _plan_column(draft: _Draft, null_rate: float) -> ColumnPlan:
+    spec, sql_type = draft.spec, draft.sql_type
+    label, expr = _candidate(draft)
+    not_null = spec.not_null or spec.primary_key
+    rate = null_rate if spec.meta.null_rate is None else spec.meta.null_rate
     if not not_null and rate > 0:
         expr = f"CASE WHEN random() < {rate!r} THEN NULL ELSE {expr} END"
     unique_sql, force_sql = None, None
-    if partition is not None:
-        over = ", ".join(ident(n) for n in partition)
+    if draft.partition is not None:
+        over = ", ".join(ident(n) for n in draft.partition)
         pos = f"row_number() OVER (PARTITION BY {over} ORDER BY __rn)"
-        unique_sql = f"CAST({_sequence(sql_type, rows, pos)} AS {sql_type.sql})"
-        label = f"sequence per ({', '.join(partition)})"
-    elif unique:
-        unique_sql, force_sql = _unique_sql(col.name, sql_type, rows, fk, accepted)
-        if force_sql is None and fk is None and accepted is None:
+        unique_sql = f"CAST({_sequence(sql_type, draft.rows, pos)} AS {sql_type.sql})"
+        label = f"sequence per ({', '.join(draft.partition)})"
+    elif draft.unique:
+        unique_sql, force_sql = _unique_sql(draft)
+        if force_sql is None and draft.fk is None and draft.accepted is None:
             label = "sequence"
     return ColumnPlan(
-        col.name, sql_type, label, expr, not_null, unique, fk, accepted, unique_sql, force_sql
+        name=spec.name,
+        sql_type=sql_type,
+        generator=label,
+        expr=expr,
+        not_null=not_null,
+        unique=draft.unique,
+        fk=draft.fk,
+        accepted=draft.accepted,
+        unique_sql=unique_sql,
+        force_sql=force_sql,
     )
+
+
+def _candidate(draft: _Draft) -> tuple[str, str]:
+    """Return the generator label and the SQL for a random value."""
+    sql_type = draft.sql_type
+    if draft.fk is not None:
+        keys = f"{draft.fk.alias}.keys"
+        label = f"relationship({draft.fk.parent}.{draft.fk.field})"
+        return label, f"{keys}[1 + CAST(floor(random() * len({keys})) AS BIGINT)]"
+    if draft.accepted is not None:
+        size = len(draft.accepted)
+        values = ", ".join(draft.accepted)
+        return "accepted_values", f"[{values}][1 + CAST(floor(random() * {size}) AS BIGINT)]"
+    generator = choose(draft.spec.name, sql_type, draft.spec.meta)
+    return generator.name, _fit_length(f"CAST({generator.sql} AS {sql_type.sql})", sql_type)
 
 
 def _fit_length(expr: str, sql_type: SqlType) -> str:
@@ -434,27 +485,23 @@ def _fit_length(expr: str, sql_type: SqlType) -> str:
     return f"rpad({expr}, {sql_type.length}, ' ')" if sql_type.fixed else expr
 
 
-def _unique_sql(
-    name: str,
-    sql_type: SqlType,
-    rows: int,
-    fk: ForeignKey | None,
-    accepted: tuple[str, ...] | None,
-) -> tuple[str, str | None]:
-    col = ident(name)
+def _unique_sql(draft: _Draft) -> tuple[str, str | None]:
+    """Return `unique_sql` and `force_sql` for a column that is unique on its own."""
+    sql_type = draft.sql_type
+    col = ident(draft.spec.name)
     pos = "__pos"
     force = None
-    if fk is not None:
-        value = f"__u{fk.alias}.keys[{pos}]"
-    elif accepted is not None:
-        value = f"[{', '.join(accepted)}][{pos}]"
+    if draft.fk is not None:
+        value = f"__u{draft.fk.alias}.keys[{pos}]"
+    elif draft.accepted is not None:
+        value = f"[{', '.join(draft.accepted)}][{pos}]"
     elif sql_type.family in {F.STRING, F.UUID}:
-        replacement = _suffixed(col, sql_type, rows)
+        replacement = _suffixed(col, sql_type, draft.rows)
         first = f"row_number() OVER (PARTITION BY {col} ORDER BY __rn) = 1"
         value = f"CASE WHEN {first} THEN {col} ELSE {replacement} END"
         force = f"CASE WHEN {col} IS NULL THEN NULL ELSE {replacement} END"
     else:
-        value = f"CAST({_sequence(sql_type, rows, pos)} AS {sql_type.sql})"
+        value = f"CAST({_sequence(sql_type, draft.rows, pos)} AS {sql_type.sql})"
     return f"CASE WHEN {col} IS NULL THEN NULL ELSE {value} END", force
 
 
@@ -487,7 +534,7 @@ _SEQUENCES = {
 
 
 def _sequence(sql_type: SqlType, rows: int, pos: str) -> str:
-    """SQL for the `pos`-th (1-based) distinct value of `sql_type`."""
+    """Return SQL for the `pos`-th (1-based) distinct value of `sql_type`."""
     if sql_type.family == F.INT:
         low, high = sql_type.int_range
         return pos if rows <= high else f"{low} + ({pos}) - 1"
