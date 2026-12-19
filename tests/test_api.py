@@ -43,7 +43,7 @@ def test_file_target_and_report(tmp_path: Path) -> None:
 
 
 def test_checks(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> None:
-    """New rows replace those that fail a check, with a warning if too few remain."""
+    """More rows replace those that fail a check, with a warning if too few remain."""
     manifest = write_manifest(
         tmp_path,
         {

@@ -20,6 +20,18 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
+      - id: slop-lint
+        name: slop-lint
+        entry: uv run slop-lint
+        language: system
+        types_or: [python, markdown]
+      - id: type-crap
+        name: type-crap
+        # type-crap needs Python 3.13, but the library still supports 3.12.
+        entry: uv run --isolated --python 3.13 --only-group dev type-crap src tests
+        language: system
+        types: [python]
+        pass_filenames: false
       - id: uv-lock
         name: uv lock --check
         entry: uv lock --check
