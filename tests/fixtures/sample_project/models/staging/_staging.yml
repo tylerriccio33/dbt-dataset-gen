@@ -11,6 +11,10 @@ models:
     columns:
       - name: address_key
         data_tests: [unique]
+  - name: stg_customer_history
+    columns:
+      - name: customer_id
+        data_tests: [not_null]
   - name: stg_orders
     columns:
       - name: order_id

@@ -37,10 +37,31 @@ sources:
               - accepted_values:
                   arguments:
                     values: ["bronze", "silver", "gold"]
+          - name: segment_cd
+            data_type: varchar(4)
           - name: is_active
           - name: signup_at
             data_type: timestamp_ntz(6)
           - name: notes
+
+      # A slowly changing dimension with no declared relationship to customers.
+      - name: customer_history
+        data_tests:
+          - unique_combination_of_columns:
+              arguments:
+                combination_of_columns: [customer_id, effective_date]
+        columns:
+          - name: customer_id
+            data_type: varchar(20)
+          - name: segment_cd
+            data_type: varchar(10)
+          - name: email
+            data_type: varchar(120)
+          - name: effective_date
+            data_type: date
+          - name: end_date
+            data_type: date
+          - name: created_at
 
       - name: addresses
         columns:
