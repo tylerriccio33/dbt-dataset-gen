@@ -87,6 +87,7 @@ def test_generate_then_dbt_build(project: Path) -> None:
         report = generate(project, database, rows=300)
     assert set(report.tables) == {
         "shop.customers",
+        "shop.customer_history",
         "shop.addresses",
         "shop.orders",
         "shop.payments",
@@ -96,10 +97,18 @@ def test_generate_then_dbt_build(project: Path) -> None:
         report.generators["shop.payments.card_number"] == "fakeit_payment_credit_card_luhn_number"
     )
     assert report.generators["shop.payments.attempt"] == "sequence per (order_id)"
+    assert report.generators["shop.customer_history.customer_id"] == (
+        "shared(shop.customers.customer_id)"
+    )
     with duckdb.connect(str(database)) as conn:
         repeats: object = conn.execute("SELECT max(attempt) FROM raw.payments").fetchall()[0][0]
+        few: object = conn.execute(
+            "SELECT count(*) >= 3 * count(DISTINCT customer_id) "
+            "AND count(DISTINCT segment_cd) <= 8 FROM raw.customer_history"
+        ).fetchall()[0][0]
     assert isinstance(repeats, int)
     assert repeats > 1
+    assert few is True
     _build(project, database)
 
 
