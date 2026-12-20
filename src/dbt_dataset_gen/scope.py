@@ -12,17 +12,28 @@ from dbt_dataset_gen.types import Family, SqlType
 
 
 @dataclass(frozen=True)
+class Written:
+    """What is certain about a table written before.
+
+    Its `required` columns never hold NULL, and each of its `keys` is a set of columns whose rows
+    differ.
+    """
+
+    required: frozenset[str] = frozenset()
+    keys: tuple[frozenset[str], ...] = ()
+
+
+@dataclass(frozen=True)
 class Scope:
     """A table to plan, with the sources it can refer to.
 
-    `earlier` holds the tables written before it. Each has the columns whose values are certain to
-    be distinct and not NULL.
+    `earlier` holds the tables written before it, and what is certain about their columns.
     """
 
     catalog: Catalog
     matches: Matches
     uid: str
-    earlier: Mapping[str, frozenset[str]]
+    earlier: Mapping[str, Written]
     warnings: list[DatasetGenWarning]
     null_rate: float
 
@@ -69,7 +80,15 @@ class Scope:
 
     def is_distinct(self, ref: Ref) -> bool:
         """Return whether a column of an earlier table has distinct values and no NULL."""
-        return ref[0] in self.earlier and ref[1] in self.earlier[ref[0]]
+        return self.is_required(ref) and frozenset({ref[1]}) in self.keys_of(ref[0])
+
+    def is_required(self, ref: Ref) -> bool:
+        """Return whether a column of an earlier table never holds NULL."""
+        return ref[0] in self.earlier and ref[1] in self.earlier[ref[0]].required
+
+    def keys_of(self, uid: str) -> tuple[frozenset[str], ...]:
+        """Return the sets of columns of an earlier table whose rows differ."""
+        return self.earlier[uid].keys if uid in self.earlier else ()
 
     def is_demanded(self, name: str) -> bool:
         """Return whether other tables need specific values of a column."""

@@ -93,7 +93,11 @@ def _obstacles(scope: Scope, spine: Spine, column: SpineColumn) -> Iterator[str]
         yield "its meta chooses its values"
     if not all(_passes(scope, column, check) for check in all_checks(scope.table)):
         yield "a check constraint limits its values"
-    in_set = any(spec.name in group for group in scope.table.unique_sets)
+    # Rows that differ as a whole may still hold NULL in some columns of their set.
+    in_set = any(
+        spec.name in group and not spine.implies(frozenset(group))
+        for group in scope.table.unique_sets
+    )
     if column.nullable and (in_set or scope.needs_value(spec.name)):
         yield "it may not be NULL"
     if not _complies(scope, column, spec, source):
