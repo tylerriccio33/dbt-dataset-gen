@@ -1,7 +1,11 @@
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+import duckdb
+
+from dbt_dataset_gen import GenerationReport, generate
 from dbt_dataset_gen.manifest import SUPPORTED_SCHEMA
 
 type Column = dict[str, object]
@@ -82,3 +86,67 @@ def write_manifest(
         )
     )
     return target
+
+
+def relationship(table: str, field: str) -> Test:
+    """Return a relationships test to a table of the source `s`."""
+    return ("relationships", {"to": f"source('s', '{table}')", "field": field})
+
+
+def unique_set(*names: str) -> Mapping[str, object]:
+    """Return a table-level unique constraint over several columns."""
+    return {"type": "unique", "columns": list(names)}
+
+
+def check(expression: str) -> Mapping[str, object]:
+    """Return a check constraint."""
+    return {"type": "check", "expression": expression}
+
+
+@dataclass(frozen=True)
+class Data:
+    """Generated tables in the schema `raw`."""
+
+    conn: duckdb.DuckDBPyConnection
+    path: Path
+
+    def run(
+        self,
+        tables: dict[str, list[Spec]],
+        rows: int = 100,
+        counts: Mapping[str, int] | None = None,
+        null_rate: float = 0.1,
+        constraints: Mapping[str, list[Mapping[str, object]]] | None = None,
+    ) -> GenerationReport:
+        """Return the report for the generated tables, with the row `counts` by table name."""
+        overrides = dict[str, int]() if counts is None else counts
+        manifest = write_manifest(self.path, tables, constraints)
+        return generate(
+            target=self.conn,
+            manifest_path=manifest,
+            rows=rows,
+            rows_per_table={f"s.{k}": v for k, v in overrides.items()},
+            null_rate=null_rate,
+        )
+
+    def number(self, sql: str) -> float:
+        """Return the single number that `sql` selects."""
+        value: object = self.conn.execute(sql).fetchall()[0][0]
+        return float(str(value))
+
+    def distinct(self, table: str, name: str) -> int:
+        """Return the number of distinct values in a column."""
+        return int(self.number(f"SELECT count(DISTINCT {name}) FROM raw.{table}"))  # ruff: ignore[suspicious-sql-string-construction]
+
+    def overlap(self, child: str, home: str, name: str, via: str = "VARCHAR") -> float:
+        """Return the share of non-null child rows whose value exists in the home column."""
+        return self.number(
+            f"SELECT avg(CAST(CAST({name} AS {via}) IN "  # ruff: ignore[suspicious-sql-string-construction]
+            f"(SELECT CAST({name} AS {via}) FROM raw.{home} WHERE {name} IS NOT NULL) AS INTEGER)) "
+            f"FROM raw.{child} WHERE {name} IS NOT NULL"
+        )
+
+    def has_unique_ids(self, table: str, name: str, rows: int) -> bool:
+        """Return whether a table has that many rows, each with its own value in a column."""
+        count = self.number(f"SELECT count(*) FROM raw.{table}")  # ruff: ignore[suspicious-sql-string-construction]
+        return count == rows == self.distinct(table, name)
