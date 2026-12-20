@@ -75,7 +75,31 @@ only its codes. It holds the accepted values if a test on either side lists them
 it holds the values of the parent. It grows if a unique column needs more codes. A table like
 `ref_code` has a code type next to the code. It holds all the codes without a lookup of their own.
 
-For now, the other roles only decide who owns which id.
+A copy has the rows of its base, and it takes every column that the base has, row by row. The other
+columns get usual values. With `rows_per_table` below the rows of the base, it has the first ones.
+With more, or without its base among the sources, it is an ordinary table. A view of a history has
+the rows of the history.
+
+A history has about three versions of each id of its base. With 1000 accounts, `--rows 1000` gives
+about 3000 rows. Every id has a version. `rows_per_table` is met exactly, spread over as many ids
+as fit. Without a base, the history makes its own ids, one for about three
+rows. Within an id:
+
+- Versions follow each other without overlap. Starts strictly increase and none lies ahead.
+  The first is not before the day the base row opened or came to be. A `DATE` ends the day before the next
+  version starts, and a `TIMESTAMP` ends when it starts. Load and update times are not before
+  their version starts.
+- Only the last version is current. Its end is NULL, or `9999-12-31` if the column may not be NULL.
+  Its flag says yes and all others no. Counters like `version_nbr`, `ver_no` and `seq` count 1 to n.
+- The last version equals the base row. Earlier ones differ from it in some codes, names or
+  amounts. Ids, keys and dates of birth never change.
+- Keys of rows, like `acct_hist_id`, `acct_sk` and `dbt_scd_id`, differ in every row.
+
+Where metadata rules a column out, it keeps its usual values, and the report says why. A history
+without an id is an ordinary table that repeats its ids. So is one with nothing to tell its
+versions apart. So is one with more versions for each id than its dates have days.
+
+The other roles (periodic, bridge, detail, aggregate) still only decide who owns which id.
 
 If the names mislead, say so in the meta of the source table. `role: none` turns the rules off:
 `meta: {dataset_gen: {role: history, base: shop.acct}}`.
