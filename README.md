@@ -25,7 +25,8 @@ ambiguous ones, so `curr_cd` is a currency and `curr_ind` tells whether a row is
 | Column | Data |
 | --- | --- |
 | Last word is `id` | Never NULL. Unique in its own table, and repeats in the others. |
-| Last word is `cd` | About eight codes. `country_cd`, `state_cd`, `currency_cd`, `zip_cd` and `language_cd` use real ones. |
+| Last word is `cd` | About eight codes. They are real ones for usual banking words, like `CHK` and `SAV` in `acct_typ_cd`, and else like `TYP1`. |
+| `acct_typ_desc`, `_nm` or `_txt` next to `acct_typ_cd` | The description of the code, like `Checking`. Every table describes a code in the same way. |
 | `*_ind`, `*_flg`, `*_flag`, `*_yn`, `*_sw`, `is_*`, `has_*` | `Y`/`N` in text, 1/0 in numbers. `dr_cr_ind` holds `D`/`C`. |
 | Dates of one lifecycle, like `appl_dt`, `open_dt` and `close_dt` | In that order. Closing and deletion dates are mostly NULL. |
 | Same name in several tables | One table is the home, and the others reuse its values. |
@@ -49,6 +50,36 @@ Ids also repeat in their own table in these cases:
 - The type holds too few values, or a check constraint limits the column. You get a
   `RepeatingIdWarning`.
 
+### What a table is
+
+Table names count as well. Words like `raw`, `stg`, `tbl`, `dim` and dates or versions do not
+matter, so `STG_ACCT_HIST` is the history of `acct`. Vague words, like `map` or `item`, need columns
+that agree.
+
+| Role | One row is |
+| --- | --- |
+| `entity`, like `dim_acct` | A thing. |
+| `event`, like `txn`, `fact_payment` | Something that happened. |
+| `lookup`, like `acct_typ_lkp`, `ref_country`, `product_type` | A code. |
+| `copy`, like `acct_vw`, `acct_bkp_20240101` | A row of another table. |
+| `history`, like `acct_hist`, `acct_scd` | A version of a thing. |
+| `periodic`, like `acct_bal_dly`, `loan_eom` | A thing on a date. |
+| `bridge`, like `cust_acct_xref` | A pair of things. |
+| `detail`, like `order_dtl`, `invoice_line` | A line of a thing. |
+| `aggregate`, like `txn_smry` | A total. |
+
+Only the table of the thing itself owns its id. The last six roles repeat it, or copy it.
+
+A lookup has one row per code, so joins to it neither lose nor repeat rows. The other tables use
+only its codes. It holds the accepted values if a test on either side lists them. With a relationship,
+it holds the values of the parent. It grows if a unique column needs more codes. A table like
+`ref_code` has a code type next to the code. It holds all the codes without a lookup of their own.
+
+For now, the other roles only decide who owns which id.
+
+If the names mislead, say so in the meta of the source table. `role: none` turns the rules off:
+`meta: {dataset_gen: {role: history, base: shop.acct}}`.
+
 A flag takes the `accepted_values` of a column with the same name in another table, if there are any.
 
 The strongest rule wins, in this order:
@@ -56,7 +87,10 @@ The strongest rule wins, in this order:
 1. Tests and constraints, except that an id is never NULL.
 2. `meta.dataset_gen`. An id with a numeric `min`, `max` or `fakeit` keeps that range and may repeat.
 3. Lifecycle dates stay in order, so an end date that moves after its start may match fewer rows.
-4. The name rules above.
+4. The name rules above. A lookup whose metadata rules out one row per code is an ordinary table.
+
+`--rows` does not change the size of a lookup, but `rows_per_table` does. With more rows than known
+codes, it gets codes like `TYP9`.
 
 ## Install
 
@@ -84,6 +118,7 @@ report = generate(".", "test.duckdb", rows=500, rows_per_table={"shop.orders": 2
 
 ```text
 shop.acct_hist: history (eff_dt starts validity; end_dt ends it; curr_ind flags the current row)
+shop.acct_typ_lkp: lookup (lkp marks one; one row per acct_typ_cd; acct_typ_desc describes it)
 shop.txn.acct_id: takes values from shop.accounts.account_id (that table is named after it)
 ```
 
