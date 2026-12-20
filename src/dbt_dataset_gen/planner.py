@@ -20,7 +20,7 @@ from dbt_dataset_gen.labels import find_pairs
 from dbt_dataset_gen.lifecycle import Ordering, order_dates
 from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
 from dbt_dataset_gen.matching import add_soft_parents, declared_parents, match_columns
-from dbt_dataset_gen.scope import Scope
+from dbt_dataset_gen.scope import Scope, Written
 from dbt_dataset_gen.semantics import infer_type
 from dbt_dataset_gen.shapes.acceptance import shape_table
 from dbt_dataset_gen.shapes.spine import Spine
@@ -83,14 +83,24 @@ def plan(
     scope = replace(scope, catalog=catalog, matches=match_columns(catalog, declared))
     log = DecisionLog() if log is None else log
     plans: list[TablePlan] = []
-    earlier: dict[str, frozenset[str]] = {}
+    earlier: dict[str, Written] = {}
     for uid in topological_order(add_soft_parents(catalog, scope.matches.homes)):
         scope = replace(scope, uid=uid, earlier=earlier)
         log.add(*scope.kind.decisions, sized.get(uid), *_guessed_types(scope))
         plans.append(_plan_table(scope, log))
-        earlier[uid] = frozenset(c.name for c in plans[-1].columns if c.unique and c.not_null)
+        earlier[uid] = _written(plans[-1])
         log.close(scope.table.key)
     return plans, warnings
+
+
+def _written(table_plan: TablePlan) -> Written:
+    """Return what is certain about the columns of a table that the planner wrote."""
+    columns = table_plan.columns
+    spined = () if table_plan.spine is None else table_plan.spine.keys
+    keys = {frozenset({c.name}) for c in columns if c.unique}
+    keys |= {frozenset(group) for group in table_plan.unique_sets}
+    ordered = sorted({*keys, *spined}, key=lambda key: (len(key), sorted(key)))
+    return Written(frozenset(c.name for c in columns if c.not_null), tuple(ordered))
 
 
 def _row_counts(
