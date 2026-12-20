@@ -28,8 +28,8 @@ class Layout:
 
     - `key` identifies the thing: shared with the base, or made for each thing without one.
     - `own` are ids made for each thing, besides the ones of the base.
-    - `stable` are shared columns that no version changes, and `changing` those that some do.
-    - `surrogates` are different in every row.
+    - `stable` columns hold the same value in every version, and `changing` ones do not.
+    - `surrogates` differ in every row.
     - `begin`, `end`, `loads`, `flags` and `counters` tell the versions apart.
     """
 
@@ -54,7 +54,7 @@ class Layout:
 def find_layout(scope: Scope, *, sizing: bool = False) -> Layout | NoShape:
     """Return what each column does, or why the table has no versions of things.
 
-    While `sizing`, nothing is known yet about the keys of the base, so it is not asked for one.
+    While `sizing`, the keys of the base do not exist yet, so the shape wants none.
     """
     base = find_base(scope)
     shared: Mapping[str, str] = {} if base is None else base.shared
@@ -88,8 +88,8 @@ def _begin(
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return the column that orders the versions, and the loads after it.
 
-    Without a start of validity, the first load orders them, or else the first other date, which
-    may be the time of an event in a log.
+    Without a start of validity, the first load orders them, else the first other date.
+    That may be the time of an event in a log.
     """
     if len(found.starts) > 0:
         return found.starts[0], found.loads

@@ -25,9 +25,8 @@ class Base:
 
         Only sets that the table has entirely count, the smallest first.
         """
-        names: dict[str, str] = {}
-        for mine, theirs in reversed(list(self.shared.items())):
-            names[theirs] = mine
+        pairs = list(reversed(list(self.shared.items())))
+        names: dict[str, str] = {theirs: mine for mine, theirs in pairs}
         found = (
             frozenset(names[n] for n in key)
             for key in scope.keys_of(self.uid)
@@ -37,7 +36,7 @@ class Base:
 
 
 def find_base(scope: Scope) -> Base | None:
-    """Return the base of the table, if it is selected."""
+    """Return the base of the table, if the run selects it."""
     uid = scope.kind.base
     if uid is None:
         return None

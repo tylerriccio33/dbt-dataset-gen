@@ -1,14 +1,14 @@
 """SQL for the versions of things: how many each has and when each begins.
 
-The query is built from CTEs, each a step:
+The query has these CTEs, one per step.
 
-- `base`: one row per thing, numbered `__k`, with the values that all its versions share.
+- `base`: a row for each thing, numbered `__k`, with the values that all its versions share.
 - `sized`: adds `__cap`, the dates that the thing has room for, from its earliest one to today.
   A thing never has more versions than that, nor than `__max`, which the counters hold.
 - `slots`: gives each row of the table to a thing. Each thing gets one row first and the rest go to
   things by hash, so that the counts differ. Rows beyond the room of a thing go to things with
   room to spare.
-- `stepped`: numbers the versions of a thing, `__v` of `__n`, and sets `__step`, the room that each
+- `stepped`: numbers the versions of a thing, `__v` of `__n`. It sets `__step`, the room that each
   has for its date.
 - `chained`: adds the start `__s` of each version and the start `__next` of the one after it.
 - `numbered`: the rows in order, with `__pos`.
@@ -23,7 +23,7 @@ from dbt_dataset_gen.types import Family
 
 
 class Unit(StrEnum):
-    """What the dates of versions are counted in."""
+    """The unit in which dates of versions count."""
 
     DAY = "day"
     SECOND = "second"
@@ -51,9 +51,9 @@ class Query:
     """What the query of a history needs.
 
     `base` selects `__k` and the shared values. No thing has more than `limit` versions.
-    `columns` maps each output column to SQL over a version: `__k`, `__v`, `__n`, `__s`, `__next`
-    and the columns of `base` and `pools`. `numbered` does the same over `__pos`, for columns
-    that count the rows. Without a `unit` the versions have no dates.
+    `columns` maps each output column to SQL over a version. It can use `__k`, `__v`, `__n`, `__s`,
+    `__next` and the columns of `base` and `pools`. `numbered` does the same over `__pos`,
+    for columns that count the rows. Without a `unit` the versions have no dates.
     """
 
     base: str
