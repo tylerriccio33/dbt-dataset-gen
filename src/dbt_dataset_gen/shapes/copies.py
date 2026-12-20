@@ -1,8 +1,8 @@
 """A copy has the rows of its base: a view, a staging table or a backup.
 
-Each column that means the same as one of the base is copied row by row, and the others keep their
-usual generators. A copy with fewer rows than its base has the first ones. Where the base is a
-history, the copy has the rows of the history, so its key is the key of the history.
+The copy takes each column that means the same as one of the base, row by row. The others keep
+their usual generators. A copy with fewer rows than its base has the first ones. If the base is a
+history, the copy has its rows, and its key is the key of the history.
 """
 
 from dbt_dataset_gen.inference.words import is_id

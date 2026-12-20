@@ -31,7 +31,7 @@ def lines(report: GenerationReport, *, rejected: bool = False) -> list[str]:
 
 @pytest.mark.parametrize("name", ["acct_vw", "stg_acct", "acct_bkp_20240101", "ACCT_VW", "acct_v"])
 def test_copy_has_every_row(data: Data, name: str) -> None:
-    """Every column that the base has is copied row by row, the others are usual."""
+    """Every column that the base has comes row by row, and the others are usual."""
     extra = [column("etl_ts", "timestamp"), column("note", "varchar")]
     report = data.run({"acct": ACCT, name: [*ACCT, *extra]}, rows=50)
     assert report.tables[f"s.{name}"] == 50

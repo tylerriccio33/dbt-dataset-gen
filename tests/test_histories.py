@@ -319,7 +319,7 @@ def test_ids_of_a_parent_without_a_base(data: Data) -> None:
 
 
 def test_ids_that_the_parent_lacks(data: Data) -> None:
-    """Things for which the parent has no id are left out, and the rest keep their versions."""
+    """Things for which the parent has no id drop out, and the rest keep their versions."""
     columns = [
         column("acct_id", "integer", tests=(relationship("accounts", "acct_id"),)),
         column("eff_dt", "date"),

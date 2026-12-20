@@ -44,7 +44,8 @@ def _numbered(h: History) -> str:
     over = f"PARTITION BY {h.key} ORDER BY {h.order}"
     return (
         f"(SELECT *, row_number() OVER ({over}) AS __n, count(*) OVER (PARTITION BY {h.key}) AS __c"  # ruff: ignore[suspicious-sql-string-construction]
-        f", lead({'NULL' if h.start is None else h.start}) OVER ({over}) AS __next FROM (SELECT rowid AS __rowid, * "
+        f", lead({'NULL' if h.start is None else h.start}) OVER ({over}) AS __next "
+        "FROM (SELECT rowid AS __rowid, * "
         f"FROM raw.{h.table}))"
     )
 

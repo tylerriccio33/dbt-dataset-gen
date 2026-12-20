@@ -8,8 +8,8 @@ Each thing of the base table has one or more versions, about three on average. W
   of the type. Its flag says yes and the flags of all others no. Counters run from 1.
 - The last version equals the base row in every shared column. Earlier versions differ from it in
   one or more changing columns, but ids, keys and dates never change.
-- The first version begins on or after the birth of the thing in the base, and each load date is
-  no earlier than its version begins.
+- The first version begins on or after the birth of the thing in the base.
+  Each load date is no earlier than the start of its version.
 
 Without a base, the shape makes the things itself, one for about each three rows.
 """
@@ -48,7 +48,7 @@ _WIDER = {
 class _Filled:
     """A column of the spine and the SQL for its value in each version.
 
-    A column that `counts` the rows is filled once they are numbered.
+    A column that `counts` the rows gets its value once the rows have numbers.
     """
 
     column: SpineColumn
