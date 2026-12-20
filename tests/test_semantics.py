@@ -4,7 +4,7 @@ import pytest
 from dbt_dataset_gen.errors import DatasetGenError, ImpossibleConstraintError
 from dbt_dataset_gen.generators import Generator
 from dbt_dataset_gen.inference.words import normalize
-from dbt_dataset_gen.manifest import ColumnMeta
+from dbt_dataset_gen.meta import ColumnMeta
 from dbt_dataset_gen.semantics import choose, fallback, infer_type
 from dbt_dataset_gen.types import VARCHAR, Family, SqlType, parse_type
 

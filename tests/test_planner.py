@@ -9,8 +9,9 @@ from dbt_dataset_gen.errors import (
     UnresolvableRelationshipWarning,
     UntypedColumnWarning,
 )
-from dbt_dataset_gen.manifest import ColumnMeta, ColumnSpec, Relationship, SourceTable
+from dbt_dataset_gen.manifest import ColumnSpec, Relationship, SourceTable
 from dbt_dataset_gen.matching import declared_parents
+from dbt_dataset_gen.meta import ColumnMeta
 from dbt_dataset_gen.planner import plan, topological_order
 from dbt_dataset_gen.sql import create_table
 

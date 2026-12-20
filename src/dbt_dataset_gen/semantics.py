@@ -4,7 +4,7 @@ from dbt_dataset_gen.errors import ImpossibleConstraintError
 from dbt_dataset_gen.fakeit import REGISTRY, lookup
 from dbt_dataset_gen.generators import RECENT_TIMESTAMP, Generator, fake, native
 from dbt_dataset_gen.inference.words import is_flag, is_id, normalize, split
-from dbt_dataset_gen.manifest import ColumnMeta
+from dbt_dataset_gen.meta import ColumnMeta
 from dbt_dataset_gen.rules import NUMBERS, RULES, Rule
 from dbt_dataset_gen.types import VARCHAR, Family, SqlType, power
 
