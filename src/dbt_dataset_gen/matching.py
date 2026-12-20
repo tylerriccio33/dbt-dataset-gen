@@ -1,22 +1,20 @@
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from dbt_dataset_gen.decisions import Decision
-from dbt_dataset_gen.inference.history import infer_history
+from dbt_dataset_gen.catalog import Catalog, Ref
+from dbt_dataset_gen.inference.markers import TableRole
 from dbt_dataset_gen.inference.words import is_code, is_id, normalize
 from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
 from dbt_dataset_gen.types import Family, SqlType
 
-type Ref = tuple[str, str]
-"""A table id and a column name."""
-
-type _Rank = tuple[bool, bool, bool, bool, bool, int]
+type _Rank = tuple[bool, bool, bool, bool, bool, bool, int]
 
 UNBOUNDED = 2**31
 # Why a column takes the values of another, by the first item of their ranks that differs.
 _ADVANTAGES = (
     "this table is empty",
-    "this table is a history",
+    "that table lists the codes",
+    "that table holds the thing itself",
     "that column has a declared key",
     "that table is named after it",
     "this table has an id of its own",
@@ -25,61 +23,29 @@ _ADVANTAGES = (
 
 
 @dataclass(frozen=True)
-class Catalog:
-    """The selected tables by id, with the type of each column and the rows to write."""
-
-    tables: Mapping[str, SourceTable]
-    types: Mapping[str, Mapping[str, SqlType]]
-    counts: Mapping[str, int]
-
-    def columns(self) -> Iterable[tuple[Ref, ColumnSpec]]:
-        """Yield every column with its reference, in manifest order."""
-        for uid, table in self.tables.items():
-            for col in table.columns:
-                yield (uid, col.name), col
-
-    def type_of(self, ref: Ref) -> SqlType:
-        """Return the type of a column."""
-        return self.types[ref[0]][ref[1]]
-
-    def spec_of(self, ref: Ref) -> ColumnSpec:
-        """Return the requirements on a column."""
-        return next(c for c in self.tables[ref[0]].columns if c.name == ref[1])
-
-    def label(self, ref: Ref) -> str:
-        """Return the `source_name.table_name.column` that users see."""
-        return f"{self.tables[ref[0]].key}.{ref[1]}"
-
-
-@dataclass(frozen=True)
 class Matches:
     """How columns relate across tables by name and by declared relationship.
 
-    `homes` ranks the columns that share a normalized name, best source of values first.
-    The `owned` ids identify the rows of their table, for the reason given; other ids point
-    elsewhere. Children need specific values from the `demanded` columns. `lengths` holds, for each
-    name, the longest text that fits its columns and their children. `histories` holds the verdict
-    on each table that may be a slowly changing dimension.
+    `names` holds what each column means, and `homes` ranks the columns that mean the same, best
+    source of values first. The `owned` ids identify the rows of their table, for the reason given;
+    other ids point elsewhere. Children need specific values from the `demanded` columns. `lengths`
+    holds, for each name, the longest text that fits its columns and their children.
     """
 
+    names: Mapping[Ref, str]
     homes: Mapping[str, Sequence[Ref]]
     ranks: Mapping[Ref, _Rank]
     owned: Mapping[Ref, str]
     demanded: frozenset[Ref]
     lengths: Mapping[str, int]
-    histories: Mapping[str, Decision]
 
-    def is_history(self, uid: str) -> bool:
-        """Return whether a table is a slowly changing dimension."""
-        return _is_history(uid, self.histories)
+    def namesakes(self, ref: Ref) -> Sequence[Ref]:
+        """Return the columns that mean the same, the home first."""
+        return self.homes[self.names[ref]]
 
-    def namesakes(self, name: str) -> Sequence[Ref]:
-        """Return the columns called `name`, the home first."""
-        return self.homes[normalize(name)]
-
-    def peer(self, ref: Ref, earlier: Sequence[str]) -> Ref | None:
+    def peer(self, ref: Ref, earlier: Collection[str]) -> Ref | None:
         """Return the best column with the same name in a table that comes `earlier`."""
-        return next((r for r in self.namesakes(ref[1]) if r[0] in earlier), None)
+        return next((r for r in self.namesakes(ref) if r[0] in earlier), None)
 
     def advantage(self, peer: Ref, ref: Ref) -> str:
         """Return why `ref` takes the values of `peer` and not the other way round."""
@@ -89,9 +55,9 @@ class Matches:
         reasons = zip(_ADVANTAGES, ours, theirs, strict=True)
         return next((why for why, a, b in reasons if a != b), "it comes first in the manifest")
 
-    def length(self, name: str) -> int:
-        """Return the longest text to share between columns called `name`."""
-        return self.lengths[normalize(name)]
+    def length(self, ref: Ref) -> int:
+        """Return the longest text that a column can share with its namesakes."""
+        return self.lengths[self.names[ref]]
 
 
 def declared_parents(tables: Iterable[SourceTable]) -> dict[str, set[str]]:
@@ -108,12 +74,11 @@ def declared_parents(tables: Iterable[SourceTable]) -> dict[str, set[str]]:
 
 def match_columns(catalog: Catalog, order: Sequence[str]) -> Matches:
     """Return how columns relate; `order` lists parents before children."""
-    verdicts = {uid: infer_history(t, catalog.types[uid]) for uid, t in catalog.tables.items()}
-    histories = {uid: verdict for uid, verdict in verdicts.items() if verdict is not None}
+    names = catalog.meanings
     homes: dict[str, list[Ref]] = {}
     for ref, _ in catalog.columns():
-        homes.setdefault(normalize(ref[1]), []).append(ref)
-    ranks = {ref: _rank(catalog, ref, histories) for ref, _ in catalog.columns()}
+        homes.setdefault(names[ref], []).append(ref)
+    ranks = {ref: _rank(catalog, ref) for ref, _ in catalog.columns()}
     for refs in homes.values():
         refs.sort(key=ranks.__getitem__)
     owned = {
@@ -128,36 +93,44 @@ def match_columns(catalog: Catalog, order: Sequence[str]) -> Matches:
             rel = col.relationship
             if rel is not None and rel.parent is not None:
                 child, parent = (uid, col.name), (rel.parent, rel.field)
-                if child in demanded or _is_picky(catalog, child, col, parent):
+                # A lookup takes whatever codes its parent has.
+                takes_all = catalog.leader(uid) == col.name
+                if child in demanded or (not takes_all and _is_picky(catalog, child, col, parent)):
                     demanded.add(parent)
     lengths = _shared_lengths(catalog, homes)
-    return Matches(homes, ranks, owned, frozenset(demanded), lengths, histories)
-
-
-def _is_history(uid: str, histories: Mapping[str, Decision]) -> bool:
-    return uid in histories and not histories[uid].rejected
+    return Matches(names, homes, ranks, owned, frozenset(demanded), lengths)
 
 
 def _why_owned(catalog: Catalog, ref: Ref, namesakes: Sequence[Ref]) -> str | None:
     """Return why an id identifies the rows of its table, or None if it points to another one."""
-    table = catalog.tables[ref[0]]
-    if _is_named_after(table, ref[1]):
-        is_bare = normalize(ref[1]) == "id"
-        return "a bare id belongs to its table" if is_bare else "the table is named after it"
-    if ref != namesakes[0] or own_id(table, ref[1]) is not None:
+    uid, name = ref
+    roles, kind = catalog.roles, catalog.roles.kinds[uid]
+    if kind.role == TableRole.COPY and kind.base is not None:
+        original = next((r for r in namesakes if r[0] == kind.base), None)
+        if original is not None:
+            is_owned = _why_owned(catalog, original, namesakes) is not None
+            return f"the table copies {catalog.tables[kind.base].key}" if is_owned else None
+    if normalize(name) == "id" and roles.numbers_rows(*ref):
+        return "a bare id belongs to its table"
+    better = [r for r in namesakes if r[0] != uid and not roles.kinds[r[0]].is_derived]
+    is_lent = any(roles.names_id(*r) and normalize(r[1]) != "id" for r in better)
+    repeats = roles.repeats_things(uid) or (kind.is_derived and len(better) > 0)
+    if (roles.numbers_rows(*ref) and not is_lent) or (roles.names_id(*ref) and not repeats):
+        return "the table is named after it"
+    if repeats or ref != namesakes[0] or own_id(catalog, ref) is not None:
         return None
-    if len(namesakes) == 1:
-        return "no other table has it"
-    return "no other table is a better home for it"
+    alone = len(namesakes) == 1
+    return "no other table has it" if alone else "no other table is a better home for it"
 
 
 def _shared_lengths(catalog: Catalog, homes: Mapping[str, Sequence[Ref]]) -> dict[str, int]:
     """Return the shortest length among the columns of each name and those that reference them."""
+    names = catalog.meanings
     lengths = {name: min(_length(catalog.type_of(r)) for r in refs) for name, refs in homes.items()}
     links = {
-        (normalize(col.relationship.field), normalize(ref[1]))
+        (names[col.relationship.parent, col.relationship.field], names[ref])
         for ref, col in catalog.columns()
-        if col.relationship is not None
+        if col.relationship is not None and col.relationship.parent is not None
     }
     # A shorter length can pass through several links, so repeat until nothing changes.
     while any(lengths[child] < lengths[parent] for parent, child in links):
@@ -170,46 +143,33 @@ def _length(sql_type: SqlType) -> int:
     return UNBOUNDED if sql_type.length is None else sql_type.length
 
 
-def _rank(catalog: Catalog, ref: Ref, histories: Mapping[str, Decision]) -> _Rank:
+def _rank(catalog: Catalog, ref: Ref) -> _Rank:
     """Return the sort key that puts the best source of values first; ties keep their order."""
     uid, name = ref
-    table = catalog.tables[uid]
     col = catalog.spec_of(ref)
     return (
         catalog.counts[uid] == 0,
-        _is_history(uid, histories),
-        not (col.unique or col.primary_key or (name,) in table.unique_sets),
-        not _is_named_after(table, name),
-        is_id(name) and own_id(table, name) is not None,
+        not catalog.lists(ref),
+        catalog.roles.kinds[uid].is_derived,
+        not (col.unique or col.primary_key or (name,) in catalog.tables[uid].unique_sets),
+        not (is_id(name) and catalog.roles.names_id(uid, name)),
+        is_id(name) and own_id(catalog, ref) is not None,
         -catalog.counts[uid],
     )
 
 
-def _is_named_after(table: SourceTable, column: str) -> bool:
-    """Return whether the table is the one an id names, like `dim_accounts` for `account_id`.
-
-    A bare `id` names the table it is in.
-    """
-    stem = normalize(column).split("_")[:-1]
-    if len(stem) == 0:
-        return is_id(column)
-    *head, last = stem
-    plurals = [last, f"{last}s", f"{last}es", f"{last.removesuffix('y')}ies"]
-    tokens = normalize(table.name).split("_")[-len(stem) :]
-    return any(tokens == [*head, p] for p in plurals)
-
-
-def own_id(table: SourceTable, name: str) -> str | None:
-    """Return the id of the table itself, if it has one and the id `name` is not it."""
-    if _is_named_after(table, name):
+def own_id(catalog: Catalog, ref: Ref) -> str | None:
+    """Return the id of the table itself, if it has one and the id in `ref` is not it."""
+    uid, name = ref
+    if catalog.roles.names_id(uid, name):
         return None
     return next(
         (
             c.name
-            for c in table.columns
+            for c in catalog.tables[uid].columns
             if c.name != name
             and is_id(c.name)
-            and (c.unique or c.primary_key or _is_named_after(table, c.name))
+            and (c.unique or c.primary_key or catalog.roles.names_id(uid, c.name))
         ),
         None,
     )
@@ -230,7 +190,7 @@ def _is_picky(catalog: Catalog, child: Ref, col: ColumnSpec, parent: Ref) -> boo
 
 
 def add_soft_parents(catalog: Catalog, homes: Mapping[str, Sequence[Ref]]) -> dict[str, set[str]]:
-    """Put the home of each name before the other tables that use it.
+    """Put the base of each table before it, and the home of each name before its other tables.
 
     Ids go first, then codes. Skips an edge that would form a cycle.
 
@@ -239,17 +199,28 @@ def add_soft_parents(catalog: Catalog, homes: Mapping[str, Sequence[Ref]]) -> di
     """
     parents = declared_parents(catalog.tables.values())
     above = {uid: _ancestors(uid, parents) for uid in parents}
+    for uid, kind in catalog.roles.kinds.items():
+        if kind.base is not None:
+            _add_parent(parents, above, uid, kind.base)
     free = {r for r, c in catalog.columns() if c.relationship is None and c.accepted_values is None}
     for refs in sorted(homes.values(), key=_priority):
-        home = refs[0][0]
-        for uid in [r[0] for r in refs if r in free]:
-            if uid == home or uid in above[home] or home in above[uid]:
-                continue
-            parents[uid].add(home)
-            for other, uids in above.items():
-                if other == uid or uid in uids:
-                    uids.update(above[home], {home})
+        for ref in refs:
+            # Accepted values need no home, but the words that describe them come from a lookup.
+            if ref in free or catalog.lists(refs[0]):
+                _add_parent(parents, above, ref[0], refs[0][0])
     return parents
+
+
+def _add_parent(
+    parents: Mapping[str, set[str]], above: Mapping[str, set[str]], uid: str, parent: str
+) -> None:
+    """Put `parent` before `uid`, unless that would form a cycle."""
+    if uid == parent or uid in above[parent] or parent in above[uid]:
+        return
+    parents[uid].add(parent)
+    for other, uids in above.items():
+        if other == uid or uid in uids:
+            uids.update(above[parent], {parent})
 
 
 def _priority(refs: Sequence[Ref]) -> tuple[bool, bool]:

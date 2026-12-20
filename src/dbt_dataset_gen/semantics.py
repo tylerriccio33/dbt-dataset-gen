@@ -3,9 +3,12 @@ import re
 from dbt_dataset_gen.errors import ImpossibleConstraintError
 from dbt_dataset_gen.fakeit import REGISTRY, lookup
 from dbt_dataset_gen.generators import RECENT_TIMESTAMP, Generator, fake, native
-from dbt_dataset_gen.inference.words import is_flag, is_id, normalize, split
+from dbt_dataset_gen.inference.codes import known_codes, label_stem, number_codes
+from dbt_dataset_gen.inference.markers import LIST_WORDS
+from dbt_dataset_gen.inference.words import is_flag, is_id, normalize
 from dbt_dataset_gen.meta import ColumnMeta
 from dbt_dataset_gen.rules import NUMBERS, RULES, Rule
+from dbt_dataset_gen.sql import literal
 from dbt_dataset_gen.types import VARCHAR, Family, SqlType, power
 
 F = Family
@@ -51,30 +54,33 @@ def id_generator(name: str, sql_type: SqlType, meta: ColumnMeta) -> Generator | 
     return None
 
 
-CODE_COUNT = 8
-_CODE_GENERATORS = {
-    **dict.fromkeys(("country", "nation"), fake("address_country_abr")),
-    **dict.fromkeys(("state", "province"), fake("address_state_abr")),
-    **dict.fromkeys(("zip", "postal"), fake("address_zip")),
-    "currency": fake("currency_short"),
-    "language": fake("language_abbreviation"),
-}
+def has_rule(name: str, sql_type: SqlType) -> bool:
+    """Return whether there are generators for columns of this name."""
+    return len(_rules_for(name, sql_type)) > 0
 
 
-def code_generator(name: str, length: int) -> Generator | None:
-    """Return the generator for a real-world code like `country_cd` that fits `length`."""
-    generator = _CODE_GENERATORS.get(" ".join(normalize(name).split("_")[-2:-1]))
-    fits = generator is not None and generator.max_len is not None and generator.max_len <= length
-    return generator if fits else None
+# The descriptions of these have generators with more variety.
+_WELL_FAKED = frozenset({"country", "nation", "state", "province", "currency", "language"})
 
 
-def name_codes(name: str, length: int) -> tuple[str, ...]:
-    """Return codes like PRO1 for `product_cd`, of at most `length` characters."""
-    if length == 1:
-        return tuple("ABCDEFGH"[:CODE_COUNT])
-    stem = [*split(normalize(name))[-2:-1], *split(name)][0]
-    prefix = stem[: min(3, length - 1)].upper()
-    return tuple(f"{prefix}{i}" for i in range(1, CODE_COUNT + 1))
+def _label_generator(name: str) -> Generator | None:
+    """Return the generator for the name or description of a product, a type or a status.
+
+    Such a name is not that of a person.
+    """
+    stem = label_stem(name)
+    if stem is None or stem.rsplit("_", maxsplit=1)[-1] in _WELL_FAKED:
+        return None
+    texts = [c.description for c in known_codes(stem)]
+    if len(texts) == 0:
+        if stem.rsplit("_", maxsplit=1)[-1] not in LIST_WORDS or not normalize(name).endswith(
+            "name"
+        ):
+            return None
+        texts = [c.description for c in number_codes(stem)]
+    items = ", ".join(literal(t) for t in texts)
+    pick = f"[{items}][1 + CAST(floor(random() * {len(texts)}) AS BIGINT)]"
+    return native(f"names of {stem}", pick, max(map(len, texts)))
 
 
 def _rules_for(name: str, sql_type: SqlType) -> list[Rule]:
@@ -94,11 +100,17 @@ def flag_values(name: str, sql_type: SqlType) -> tuple[str, ...]:
     return ("1", "0") if sql_type.family in NUMBERS and has_room else ()
 
 
-def choose(name: str, sql_type: SqlType, meta: ColumnMeta) -> Generator:
-    """Return the generator for a column: its meta override, a name rule or the fallback."""
+def choose(name: str, sql_type: SqlType, meta: ColumnMeta, *, varied: bool = False) -> Generator:
+    """Return the generator for a column: its meta override, a name rule or the fallback.
+
+    A `varied` column needs more different values than a short list has.
+    """
     if meta.fakeit is not None:
         return _override(meta.fakeit, meta)
     bounded = meta.min is not None or meta.max is not None
+    described = _label_generator(name) if sql_type.family == F.STRING and not varied else None
+    if described is not None:
+        return described
     for rule in _rules_for(name, sql_type):
         if bounded and rule.ranged is None and sql_type.family in NUMBERS:
             break

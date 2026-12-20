@@ -51,6 +51,7 @@ def base36(position: str, width: int) -> str:
 POOLS = "__dsg_pools"
 STAGE = "__dsg_stage"
 FINAL = "__dsg_final"
+SPINE = "__dsg_spine"
 
 
 def create_table(plan: TablePlan) -> str:
@@ -87,20 +88,32 @@ def pool_name(index: int) -> str:
 
 
 def stage_select(plan: TablePlan, start: int, stop: int) -> str:
-    """Return a query that generates the candidate rows `start` to `stop`."""
+    """Return a query that generates the candidate rows `start` to `stop`.
+
+    Each `__row` is a row to fill. With a spine, several candidates compete for each of its rows.
+    """
     exprs = ", ".join(f"{c.expr} AS {ident(c.name)}" for c in plan.columns)
-    return f"SELECT r.i + 1 AS __rn, {exprs} FROM range({start}, {stop}) AS r(i)"  # ruff: ignore[suspicious-sql-string-construction]
+    source, row = f"range({start}, {stop}) AS r(i)", "r.i + 1"
+    if plan.spine is not None:
+        source += f" JOIN {SPINE} AS s ON s.__pos = r.i % {max(plan.rows, 1)} + 1"
+        row = "s.__pos"
+    return f"SELECT r.i + 1 AS __rn, {row} AS __row, {exprs} FROM {source}"  # ruff: ignore[suspicious-sql-string-construction]
 
 
 def final_select(plan: TablePlan, rows: int) -> str:
-    """Return a query that makes unique columns distinct in the first `rows` staged rows."""
+    """Return a query that makes unique columns distinct in the first `rows` staged rows.
+
+    `__pos` numbers the rows that it returns.
+    """
     exprs = ", ".join(
         f"{ident(c.name) if c.unique_sql is None else c.unique_sql} AS {ident(c.name)}"
         for c in plan.columns
     )
+    # The first candidate for a row fills it.
+    first = "QUALIFY row_number() OVER (PARTITION BY __row ORDER BY __rn) = 1"
     ranked = (
-        f"SELECT *, row_number() OVER (ORDER BY __rn) AS __pos "  # ruff: ignore[suspicious-sql-string-construction]
-        f"FROM (SELECT * FROM {STAGE} ORDER BY __rn LIMIT {rows})"
+        f"SELECT *, row_number() OVER (ORDER BY __row) AS __pos FROM (SELECT * FROM {STAGE} "  # ruff: ignore[suspicious-sql-string-construction]
+        f"{first if plan.spine is not None else ''} ORDER BY __row LIMIT {rows})"
     )
     return f"SELECT {exprs} FROM ({ranked})"  # ruff: ignore[suspicious-sql-string-construction]
 
@@ -128,6 +141,15 @@ def reorder_updates(plan: TablePlan) -> list[str]:
         _move_after(plan, FINAL, name, preds, f"{ident(name)} < {latest(preds)}")
         for name, preds in plan.orderings
         if not numbered.isdisjoint(preds)
+    ]
+
+
+def label_updates(plan: TablePlan) -> list[str]:
+    """Return UPDATEs that fill each description from the final value of its code."""
+    return [
+        f"UPDATE {FINAL} SET {ident(c.name)} = {c.label_sql}"  # ruff: ignore[suspicious-sql-string-construction]
+        for c in plan.columns
+        if c.label_sql is not None
     ]
 
 

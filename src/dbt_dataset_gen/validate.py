@@ -44,6 +44,9 @@ def _failed_probes(conn: duckdb.DuckDBPyConnection, plan: TablePlan, rows: int) 
         # unique_combination_of_columns groups NULLs together, as row() DISTINCT does.
         columns = ", ".join(ident(n) for n in group)
         probes[f"{list(group)} unique combination"] = f"count(*) <> count(DISTINCT row({columns}))"
+    for key in () if plan.spine is None else plan.spine.keys:
+        columns = ", ".join(ident(n) for n in sorted(key))
+        probes[f"{sorted(key)} per row"] = f"count(*) <> count(DISTINCT row({columns}))"
     flags = ", ".join(
         f"CAST(CAST(coalesce({p}, FALSE) AS INTEGER) AS VARCHAR)" for p in probes.values()
     )

@@ -1,53 +1,78 @@
 """Decides what each column holds, from its metadata first and its name second."""
 
-from dbt_dataset_gen.columns import Draft, Flag, ForeignKey, Peer, Role
+from collections.abc import Mapping
+
+from dbt_dataset_gen.checks import is_checked
+from dbt_dataset_gen.codelists import code_literals, codes_for, has_accepted
+from dbt_dataset_gen.columns import ColumnPlan, Draft, Flag, ForeignKey, Peer, Role
 from dbt_dataset_gen.decisions import Decision
 from dbt_dataset_gen.errors import ImpossibleConstraintError, RepeatingIdWarning
+from dbt_dataset_gen.inference.code_values import KNOWN_CODES
+from dbt_dataset_gen.inference.codes import key_stem, label_stem, number_codes
+from dbt_dataset_gen.inference.roles import noun
 from dbt_dataset_gen.inference.words import is_code, is_flag, is_id, is_rare_event
 from dbt_dataset_gen.keys import Keys
+from dbt_dataset_gen.labels import Label, plan_label
 from dbt_dataset_gen.manifest import ColumnSpec
 from dbt_dataset_gen.matching import own_id
 from dbt_dataset_gen.rules import NUMERIC
-from dbt_dataset_gen.scope import Scope, accepted_literals, is_checked
-from dbt_dataset_gen.semantics import flag_values
+from dbt_dataset_gen.scope import Scope, accepted_literals
+from dbt_dataset_gen.semantics import flag_values, has_rule
 from dbt_dataset_gen.sequences import TEXTUAL, capacity, peer_values
-from dbt_dataset_gen.sql import literal, qualified
+from dbt_dataset_gen.shapes.spine import Spine
+from dbt_dataset_gen.sql import ident, literal, qualified
 from dbt_dataset_gen.types import Family
 
 # How often a date like `close_dt` is NULL, at least: most accounts are still open.
 _RARE_NULL_RATE = 0.7
+# Columns that never take the values of a namesake.
+_OWN_VALUES = frozenset({Role.FLAG, Role.LABEL})
 
 
-def draft(scope: Scope, index: int, spec: ColumnSpec, keys: Keys) -> Draft:
-    """Return the requirements on a column, with the decisions behind them."""
-    table, sql_type = scope.table, scope.types[spec.name]
-    accepted = accepted_literals(table, spec, sql_type)
+def draft(
+    scope: Scope, index: int, spec: ColumnSpec, keys: Keys, pairs: Mapping[str, str]
+) -> Draft:
+    """Return the requirements on a column, with the decisions behind them.
+
+    `pairs` gives the code for each column that describes one.
+    """
+    sql_type = scope.types[spec.name]
+    accepted = accepted_literals(scope.table, spec, sql_type)
     if spec.name in keys.unique:
         _require_room(scope, spec, accepted)
-    role, trait = _role(scope, spec, keys)
+    role, *traits = _role(scope, spec, keys, pairs)
+    label = None
+    if spec.name in pairs:
+        label, described = _label(scope, spec, pairs[spec.name], keys)
+        traits = (*traits, described)
+        role = role if label is None else Role.LABEL
     fk, fk_pool = _foreign_key(scope, spec, accepted, unique=role == Role.UNIQUE)
-    partition = keys.partitions.get(spec.name, ())
-    declared = fk is not None or accepted is not None or len(partition) > 0
-    peer, sharing = (None, None) if declared or role == Role.FLAG else _peer(scope, spec, role)
-    not_null = spec.not_null or spec.primary_key or spec.name in keys.not_null or is_id(spec.name)
-    null_rate, gaps = (0.0, None) if not_null else _null_rate(scope, spec)
+    numbered = spec.name in keys.partitions
+    declared = fk is not None or accepted is not None or numbered
+    peer, sharing = (None, None) if declared or role in _OWN_VALUES else _peer(scope, spec, role)
+    not_null = scope.needs_value(spec.name) or spec.name in keys.not_null
+    # A description is NULL only where its code is.
+    null_rate, gaps = (0.0, None) if not_null or label is not None else _null_rate(scope, spec)
     return Draft(
         spec=spec,
         sql_type=sql_type,
         rows=scope.rows,
         index=index,
-        length=scope.matches.length(spec.name),
+        length=scope.matches.length(scope.ref(spec.name)),
         role=role,
         not_null=not_null,
         null_rate=null_rate,
         accepted=accepted,
         fk=fk,
         fk_pool=fk_pool,
-        partition=partition,
+        partition=keys.partitions.get(spec.name, ()),
         peer=peer,
         flag=_flag(scope, spec) if role == Role.FLAG else None,
-        is_checked=is_checked(table, spec.name),
-        decisions=tuple(d for d in (trait, sharing, gaps) if d is not None),
+        codes=_code_pool(scope, spec) if role == Role.CODE else (),
+        label=label,
+        is_checked=is_checked(scope.table, spec.name),
+        is_demanded=scope.is_demanded(spec.name),
+        decisions=tuple(d for d in (*traits, sharing, gaps) if d is not None),
     )
 
 
@@ -69,7 +94,9 @@ def _decide(
     return Decision(scope.table.key, spec.name, conclusion, evidence, rejected)
 
 
-def _role(scope: Scope, spec: ColumnSpec, keys: Keys) -> tuple[Role, Decision | None]:
+def _role(
+    scope: Scope, spec: ColumnSpec, keys: Keys, pairs: Mapping[str, str]
+) -> tuple[Role, Decision | None]:
     """Return what the name makes of a column that has no stronger metadata."""
     name, sql_type = spec.name, scope.types[spec.name]
     if name in keys.unique:
@@ -78,8 +105,9 @@ def _role(scope: Scope, spec: ColumnSpec, keys: Keys) -> tuple[Role, Decision | 
         return Role.PLAIN, None
     if is_id(name):
         return _id_role(scope, spec)
-    if is_code(name) and sql_type.family in NUMERIC:
-        role, conclusion, why = Role.CODE, "a short list of codes", "its name ends in cd"
+    reason = _why_code(scope, spec, pairs)
+    if reason is not None:
+        role, conclusion, why = Role.CODE, "a short list of codes", reason
     elif is_flag(name) and len(flag_values(name, sql_type)) > 0:
         role, conclusion, why = Role.FLAG, "a flag", "its name asks yes or no"
     else:
@@ -92,6 +120,55 @@ def _role(scope: Scope, spec: ColumnSpec, keys: Keys) -> tuple[Role, Decision | 
     return role, _decide(scope, spec, conclusion, why)
 
 
+def _why_code(scope: Scope, spec: ColumnSpec, pairs: Mapping[str, str]) -> str | None:
+    """Return the evidence that a column holds codes, or their descriptions from a lookup."""
+    name, catalog = spec.name, scope.catalog
+    home = scope.matches.namesakes(scope.ref(name))[0]
+    if catalog.lists(home) and home[0] != scope.table.unique_id and name not in pairs:
+        return f"{catalog.tables[home[0]].key} lists them"
+    if scope.types[name].family not in NUMERIC:
+        return None
+    if is_code(name):
+        return "its name ends in cd"
+    if home == scope.ref(name) and catalog.lists(home) and key_stem(name) is not None:
+        return "the table lists them"
+    label = next((n for n, code in pairs.items() if code == name), None)
+    # `http_status_code` has better values of its own.
+    stem = key_stem(scope.matches.names[scope.ref(name)])
+    is_generic = stem in KNOWN_CODES or not has_rule(name, scope.types[name])
+    return f"{label} describes it" if label is not None and is_generic else None
+
+
+def _code_pool(scope: Scope, spec: ColumnSpec) -> tuple[str, ...]:
+    """Return SQL for the codes of a column, or for the descriptions if it holds those."""
+    ref, sql_type = scope.ref(spec.name), scope.types[spec.name]
+    stem = label_stem(scope.matches.names[ref])
+    accepted = has_accepted(scope.catalog, scope.matches, ref)
+    if stem is None:
+        texts = [c.code for c in codes_for(scope.catalog, scope.matches, ref)]
+    else:
+        texts = [c.description for c in number_codes(stem)]
+        texts = texts if sql_type.family == Family.STRING else []
+    return tuple(code_literals(texts, sql_type, accepted=accepted))
+
+
+def _label(
+    scope: Scope, spec: ColumnSpec, code: str, keys: Keys
+) -> tuple[Label | None, Decision | None]:
+    """Return how a column describes a code, unless its metadata says otherwise."""
+    label = plan_label(scope, spec.name, code, unique_code=code in keys.unique)
+    if label is None:
+        return None, None
+    if label.obstacle is not None:
+        return None, _decide(
+            scope, spec, f"does not describe {code}", label.obstacle, rejected=True
+        )
+    evidence = ["its name says so"]
+    if label.home is not None:
+        evidence.append(f"agrees with {scope.catalog.label(label.home)}")
+    return label, _decide(scope, spec, f"describes {code}", *evidence)
+
+
 def _obstacle(scope: Scope, spec: ColumnSpec) -> str | None:
     """Return the metadata that overrules a guess from the name of a column, if any."""
     if spec.meta.is_tuned:
@@ -101,20 +178,22 @@ def _obstacle(scope: Scope, spec: ColumnSpec) -> str | None:
 
 def _id_role(scope: Scope, spec: ColumnSpec) -> tuple[Role, Decision]:
     """Return `UNIQUE` for the id of the table itself, unless metadata or its type prevents it."""
-    table, sql_type, ref = scope.table, scope.types[spec.name], (scope.table.unique_id, spec.name)
+    table, sql_type, ref = scope.table, scope.types[spec.name], scope.ref(spec.name)
     if spec.meta.is_tuned and sql_type.family not in TEXTUAL:
         why = "its meta chooses its values"
         return Role.PLAIN, _decide(scope, spec, "not numbered", why, rejected=True)
     in_key = any(spec.name in group for group in table.unique_sets)
     checked, demanded = is_checked(table, spec.name), scope.is_demanded(spec.name)
     role = Role.PLAIN if checked or demanded else Role.REPEATING
-    if scope.is_history or in_key:
-        why = "the table is a history" if scope.is_history else "it is part of a composite key"
-        return role, _decide(scope, spec, "repeats", why)
     owned = scope.matches.owned.get(ref)
+    repeats = scope.repeats_things and owned is None
+    if repeats or in_key:
+        kind = noun(scope.catalog.roles.grain(table.unique_id))
+        why = f"the table is {kind}" if repeats else "it is part of a composite key"
+        return role, _decide(scope, spec, "repeats", why)
     if owned is None and not (demanded or checked):
-        own = own_id(table, spec.name)
-        home = scope.catalog.label(scope.matches.namesakes(spec.name)[0])
+        own = own_id(scope.catalog, ref)
+        home = scope.catalog.label(scope.matches.namesakes(ref)[0])
         why = f"its home is {home}" if own is None else f"the table has its own id, {own}"
         return Role.FOREIGN, _decide(scope, spec, "points to another table, so it repeats", why)
     if owned is None and not demanded:
@@ -153,7 +232,7 @@ def _flag(scope: Scope, spec: ColumnSpec) -> Flag:
     """Return the values of a flag: those a namesake accepts, if any fit, or the usual two."""
     sql_type = scope.types[spec.name]
     usual = flag_values(spec.name, sql_type)
-    for ref in scope.matches.namesakes(spec.name):
+    for ref in scope.matches.namesakes(scope.ref(spec.name)):
         values = scope.catalog.spec_of(ref).accepted_values
         if values is not None and scope.catalog.type_of(ref).family == sql_type.family:
             texts = [v for v in values if sql_type.length is None or len(str(v)) <= sql_type.length]
@@ -164,7 +243,7 @@ def _flag(scope: Scope, spec: ColumnSpec) -> Flag:
 
 def _peer(scope: Scope, spec: ColumnSpec, role: Role) -> tuple[Peer | None, Decision | None]:
     """Return the column to share values with, if the metadata lets the two agree."""
-    sql_type, ref = scope.types[spec.name], (scope.table.unique_id, spec.name)
+    sql_type, ref = scope.types[spec.name], scope.ref(spec.name)
     peer = scope.matches.peer(ref, scope.earlier)
     if peer is None or sql_type.family == Family.BOOL:
         return None, None
@@ -175,7 +254,7 @@ def _peer(scope: Scope, spec: ColumnSpec, role: Role) -> tuple[Peer | None, Deci
     if demanded or conflict:
         why = "another table needs its values" if demanded else "their meta differs"
         return None, _decide(scope, spec, f"does not share {label}", why, rejected=True)
-    home = scope.matches.namesakes(spec.name)[0]
+    home = scope.matches.namesakes(ref)[0]
     evidence = [scope.matches.advantage(peer, ref)]
     if home not in {peer, ref}:
         evidence.append(f"its home {scope.catalog.label(home)} is written later")
@@ -183,6 +262,25 @@ def _peer(scope: Scope, spec: ColumnSpec, role: Role) -> tuple[Peer | None, Deci
     values = peer_values(qualified(table.schema, table.identifier), peer[1], sql_type)
     shared = _decide(scope, spec, f"takes values from {label}", *evidence)
     return Peer(f"shared({label})", values), shared
+
+
+def spined(scope: Scope, spec: ColumnSpec, spine: Spine) -> ColumnPlan:
+    """Return the plan for a column whose values come from the spine."""
+    sql_type = scope.types[spec.name]
+    accepted = accepted_literals(scope.table, spec, sql_type)
+    fk, _ = _foreign_key(scope, spec, accepted, unique=False)
+    nullable = next(c.nullable for c in spine.columns if c.name == spec.name)
+    return ColumnPlan(
+        name=spec.name,
+        sql_type=sql_type,
+        generator=spine.label,
+        expr=f"s.{ident(spec.name)}",
+        not_null=scope.needs_value(spec.name) or not nullable,
+        unique=frozenset({spec.name}) in spine.keys,
+        fk=fk,
+        accepted=accepted,
+        is_spined=True,
+    )
 
 
 def _foreign_key(

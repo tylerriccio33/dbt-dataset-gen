@@ -1,59 +1,79 @@
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from dbt_dataset_gen.catalog import Catalog, Ref
 from dbt_dataset_gen.errors import DatasetGenWarning, ImpossibleConstraintError
+from dbt_dataset_gen.inference.roles import TableKind
+from dbt_dataset_gen.inference.words import is_id
 from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
-from dbt_dataset_gen.matching import Catalog, Matches
+from dbt_dataset_gen.matching import Matches
 from dbt_dataset_gen.sql import literal
 from dbt_dataset_gen.types import Family, SqlType
 
 
 @dataclass(frozen=True)
 class Scope:
-    """A table to plan, with the sources it can refer to and the tables written before it."""
+    """A table to plan, with the sources it can refer to.
 
-    table: SourceTable
+    `earlier` holds the tables written before it. Each has the columns whose values are certain to
+    be distinct and not NULL.
+    """
+
     catalog: Catalog
     matches: Matches
-    earlier: tuple[str, ...]
+    uid: str
+    earlier: Mapping[str, frozenset[str]]
     warnings: list[DatasetGenWarning]
     null_rate: float
 
     @property
+    def table(self) -> SourceTable:
+        """The table to plan."""
+        return self.catalog.tables[self.uid]
+
+    @property
     def types(self) -> Mapping[str, SqlType]:
         """The type of each column."""
-        return self.catalog.types[self.table.unique_id]
+        return self.catalog.types[self.uid]
 
     @property
     def rows(self) -> int:
         """The number of rows to write."""
-        return self.catalog.counts[self.table.unique_id]
+        return self.catalog.counts[self.uid]
 
     @property
-    def is_history(self) -> bool:
-        """Whether the table is a slowly changing dimension."""
-        return self.matches.is_history(self.table.unique_id)
+    def kind(self) -> TableKind:
+        """What one row of the table is."""
+        return self.catalog.roles.kinds[self.uid]
+
+    @property
+    def repeats_things(self) -> bool:
+        """Whether the table has several rows for the same thing, like a history."""
+        return self.catalog.roles.repeats_things(self.uid)
+
+    def ref(self, name: str) -> Ref:
+        """Return the reference to a column of the table."""
+        return self.uid, name
+
+    def spec(self, name: str) -> ColumnSpec:
+        """Return the requirements on a column of the table."""
+        return self.catalog.spec_of(self.ref(name))
+
+    def needs_value(self, name: str) -> bool:
+        """Return whether a column may not be NULL: an id, the key of a lookup or by its tests."""
+        lookup = self.kind.lookup
+        if lookup is not None and name in lookup.keys:
+            return True
+        spec = self.spec(name)
+        return spec.not_null or spec.primary_key or is_id(name)
+
+    def is_distinct(self, ref: Ref) -> bool:
+        """Return whether a column of an earlier table has distinct values and no NULL."""
+        return ref[0] in self.earlier and ref[1] in self.earlier[ref[0]]
 
     def is_demanded(self, name: str) -> bool:
         """Return whether other tables need specific values of a column."""
-        return (self.table.unique_id, name) in self.matches.demanded
-
-
-def all_checks(table: SourceTable) -> tuple[str, ...]:
-    """Return the check constraints of a table and its columns."""
-    return tuple(c for col in table.columns for c in col.checks) + table.checks
-
-
-def is_checked(table: SourceTable, name: str) -> bool:
-    """Return whether a check limits the column by more than `> 0` or `is not null`."""
-    word = rf"(?<!\w){re.escape(name)}(?!\w)"
-    harmless = rf"\W*{word}\W*(?:>\s*0|>=\s*[01]|is\s+not\s+null)\W*"
-    return any(
-        re.search(word, check, re.IGNORECASE) is not None
-        and re.fullmatch(harmless, check, re.IGNORECASE) is None
-        for check in all_checks(table)
-    )
+        return self.ref(name) in self.matches.demanded
 
 
 def accepted_literals(

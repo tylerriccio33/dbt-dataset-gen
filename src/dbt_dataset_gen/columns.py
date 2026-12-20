@@ -3,16 +3,11 @@ from enum import Enum, auto
 
 from dbt_dataset_gen.decisions import Decision
 from dbt_dataset_gen.generators import Generator
+from dbt_dataset_gen.inference.codes import CODE_COUNT
 from dbt_dataset_gen.inference.words import is_id
+from dbt_dataset_gen.labels import Label
 from dbt_dataset_gen.manifest import ColumnSpec
-from dbt_dataset_gen.semantics import (
-    CODE_COUNT,
-    choose,
-    code_generator,
-    fallback,
-    id_generator,
-    name_codes,
-)
+from dbt_dataset_gen.semantics import choose, fallback, id_generator
 from dbt_dataset_gen.sequences import (
     ID_WIDTH,
     TEXTUAL,
@@ -47,7 +42,9 @@ class ColumnPlan:
 
     `pool` selects a list of values, and the other expressions may read it. `expr` makes a
     candidate value, and `unique_sql` replaces it where it would repeat. With a `partition`,
-    `unique_sql` counts up for each combination of those columns.
+    `unique_sql` counts up for each combination of those columns. `label_sql` describes another
+    column once its final values are there. The values of a column that `is_spined` come from the
+    spine of the table.
     """
 
     name: str
@@ -61,6 +58,8 @@ class ColumnPlan:
     pool: str | None = None
     partition: tuple[str, ...] = ()
     unique_sql: str | None = None
+    label_sql: str | None = None
+    is_spined: bool = False
 
     @property
     def is_numbered(self) -> bool:
@@ -76,6 +75,7 @@ class Role(Enum):
     REPEATING = auto()
     FOREIGN = auto()
     CODE = auto()
+    LABEL = auto()
     FLAG = auto()
 
 
@@ -100,7 +100,8 @@ class Flag:
 class Draft:
     """The resolved requirements on a column, before the choice of SQL.
 
-    `length` is the longest text that the column, its namesakes and its children all fit.
+    `length` is the longest text that the column, its namesakes and its children all fit. `codes`
+    holds SQL for the values of a code, if its type can hold any from the list.
     """
 
     spec: ColumnSpec
@@ -117,7 +118,10 @@ class Draft:
     partition: tuple[str, ...]
     peer: Peer | None
     flag: Flag | None
+    codes: tuple[str, ...]
+    label: Label | None
     is_checked: bool
+    is_demanded: bool
     decisions: tuple[Decision, ...]
 
     @property
@@ -159,6 +163,7 @@ def plan_column(draft: Draft) -> ColumnPlan:
         pool=values.pool,
         partition=draft.partition,
         unique_sql=values.unique_sql,
+        label_sql=None if draft.label is None else draft.label.sql,
     )
 
 
@@ -176,13 +181,16 @@ def _values(draft: Draft) -> Values:
         chosen = _repeating_ids(draft)
     elif draft.role == Role.CODE:
         chosen = _codes(draft)
+    elif draft.label is not None:
+        # The description follows once the codes are final. A check may want a value until then.
+        chosen = Values(f"describes {draft.label.code}", fit_length("'?'", draft.sql_type))
     elif draft.flag is not None:
         chosen = _flags(draft, draft.flag)
     else:
         chosen = _plain_values(draft)
     if len(draft.partition) > 0:
         over = ", ".join(ident(n) for n in draft.partition)
-        pos = f"row_number() OVER (PARTITION BY {over} ORDER BY __rn)"
+        pos = f"row_number() OVER (PARTITION BY {over} ORDER BY __pos)"
         label = f"sequence per ({', '.join(draft.partition)})"
         return replace(chosen, label=label, unique_sql=_numbered(draft, draft.rows, pos))
     if chosen.unique_sql is None:
@@ -213,7 +221,8 @@ def _drawn(draft: Draft, label: str, pool: str) -> Values:
 
 def _plain_values(draft: Draft) -> Values:
     """Return generated values, with most of them replaced by values of the peer."""
-    generator = choose(draft.spec.name, draft.sql_type, draft.spec.meta)
+    spec, varied = draft.spec, draft.is_demanded
+    generator = choose(spec.name, draft.sql_type, spec.meta, varied=varied)
     fresh = _generated(draft, generator)
     if draft.peer is None:
         return Values(generator.name, fresh)
@@ -266,18 +275,11 @@ def _repeating_ids(draft: Draft) -> Values:
 
 def _codes(draft: Draft) -> Values:
     """Return random picks from a short list of codes, or from all the codes of the peer."""
-    sql_type, name = draft.sql_type, draft.spec.name
-    generator = code_generator(name, draft.length)
-    if sql_type.family != Family.STRING:
-        count = min(CODE_COUNT, capacity(sql_type))
-        label, pool = "codes", fresh_values(_numbered(draft, count, "i"), count)
-    elif generator is not None:
-        label = f"codes({generator.name})"
-        pool = fresh_values(_generated(draft, generator), CODE_COUNT)
-    else:
-        codes = [fit_length(literal(c), sql_type) for c in name_codes(name, draft.length)]
-        label, pool = "codes", f"SELECT [{', '.join(codes)}]"
-    return _pooled(draft, label, pool, max(draft.rows, 1))
+    pool = f"SELECT [{', '.join(draft.codes)}]"
+    if len(draft.codes) == 0:
+        count = min(CODE_COUNT, capacity(draft.sql_type))
+        pool = fresh_values(_numbered(draft, count, "i"), count)
+    return _pooled(draft, "codes", pool, max(draft.rows, 1))
 
 
 def _pooled(draft: Draft, label: str, fresh: str, count: int) -> Values:
@@ -322,7 +324,7 @@ def _unique_text(draft: Draft, generator: Generator, peers: str | None) -> Value
         value = f"{literal(prefix)} || {number} || {literal(suffix)}"
     keys = f"{draft.pool}.keys"
     taken = f"{col} IN (SELECT unnest({pool_name(draft.index)}.keys) FROM {POOLS})"  # ruff: ignore[suspicious-sql-string-construction]
-    distinct = f"row_number() OVER (PARTITION BY {col} ORDER BY __rn) = 1"
+    distinct = f"row_number() OVER (PARTITION BY {col} ORDER BY __pos) = 1"
     return Values(
         generator.name if draft.peer is None else f"{draft.peer.label} or {generator.name}",
         _generated(draft, generator),
