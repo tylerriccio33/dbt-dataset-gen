@@ -1,8 +1,6 @@
 import itertools
 import tempfile
 import warnings
-from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
@@ -10,79 +8,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from dbt_dataset_gen import GenerationReport, RepeatingIdWarning, generate
-from tests.helpers import Spec, Test, column, write_manifest
-
-
-def relationship(table: str, field: str) -> Test:
-    """Return a relationships test to a table of the source `s`."""
-    return ("relationships", {"to": f"source('s', '{table}')", "field": field})
-
-
-def unique_set(*names: str) -> Mapping[str, object]:
-    """Return a table-level unique constraint over several columns."""
-    return {"type": "unique", "columns": list(names)}
-
-
-def check(expression: str) -> Mapping[str, object]:
-    """Return a check constraint."""
-    return {"type": "check", "expression": expression}
-
-
-@dataclass(frozen=True)
-class Data:
-    """Generated tables in the schema `raw`."""
-
-    conn: duckdb.DuckDBPyConnection
-    path: Path
-
-    def run(
-        self,
-        tables: dict[str, list[Spec]],
-        rows: int = 100,
-        counts: Mapping[str, int] | None = None,
-        null_rate: float = 0.1,
-        constraints: Mapping[str, list[Mapping[str, object]]] | None = None,
-    ) -> GenerationReport:
-        """Return the report for the generated tables, with the row `counts` by table name."""
-        overrides = dict[str, int]() if counts is None else counts
-        manifest = write_manifest(self.path, tables, constraints)
-        return generate(
-            target=self.conn,
-            manifest_path=manifest,
-            rows=rows,
-            rows_per_table={f"s.{k}": v for k, v in overrides.items()},
-            null_rate=null_rate,
-        )
-
-    def number(self, sql: str) -> float:
-        """Return the single number that `sql` selects."""
-        value: object = self.conn.execute(sql).fetchall()[0][0]
-        return float(str(value))
-
-    def distinct(self, table: str, name: str) -> int:
-        """Return the number of distinct values in a column."""
-        return int(self.number(f"SELECT count(DISTINCT {name}) FROM raw.{table}"))  # ruff: ignore[suspicious-sql-string-construction]
-
-    def overlap(self, child: str, home: str, name: str, via: str = "VARCHAR") -> float:
-        """Return the share of non-null child rows whose value exists in the home column."""
-        return self.number(
-            f"SELECT avg(CAST(CAST({name} AS {via}) IN "  # ruff: ignore[suspicious-sql-string-construction]
-            f"(SELECT CAST({name} AS {via}) FROM raw.{home} WHERE {name} IS NOT NULL) AS INTEGER)) "
-            f"FROM raw.{child} WHERE {name} IS NOT NULL"
-        )
-
-    def assert_unique_ids(self, table: str, name: str, rows: int) -> None:
-        """Assert that a column holds one distinct value per row."""
-        assert self.number(f"SELECT count(*) FROM raw.{table}") == rows  # ruff: ignore[suspicious-sql-string-construction]
-        assert self.distinct(table, name) == rows
-
-
-@pytest.fixture
-def data(tmp_path: Path, conn: duckdb.DuckDBPyConnection) -> Data:
-    """Return a helper that generates into memory."""
-    return Data(conn, tmp_path)
-
+from dbt_dataset_gen import RepeatingIdWarning
+from tests.helpers import Data, Spec, check, column, relationship, unique_set
 
 ID_TYPES = ["integer", "decimal(12,0)", "varchar", "varchar(6)", "char(10)", "varchar(36)", "uuid"]
 
@@ -99,8 +26,8 @@ def test_same_name_ids_overlap(data: Data, data_type: str, home_rows: int, child
         counts={"orders": child_rows, "accounts": home_rows},
         null_rate=0.5,
     )
-    data.assert_unique_ids("accounts", "account_id", home_rows)
-    data.assert_unique_ids("orders", "order_id", child_rows)
+    assert data.has_unique_ids("accounts", "account_id", home_rows)
+    assert data.has_unique_ids("orders", "order_id", child_rows)
     assert data.number("SELECT count(account_id) FROM raw.orders") == child_rows
     assert data.distinct("orders", "account_id") < child_rows
     assert data.distinct("orders", "account_id") > min(home_rows, child_rows) / 2
@@ -142,7 +69,7 @@ def test_foreign_ids_without_an_owner_repeat(data: Data) -> None:
         }
     )
     for table, name in (("orders", "order_id"), ("payments", "id"), ("people", "person_id")):
-        data.assert_unique_ids(table, name, 100)
+        assert data.has_unique_ids(table, name, 100)
     assert data.distinct("orders", "account_id") <= 33
     assert data.overlap("payments", "orders", "account_id") == 1
 
@@ -150,7 +77,7 @@ def test_foreign_ids_without_an_owner_repeat(data: Data) -> None:
 def test_ids_that_cannot_cast_stay_unique(data: Data) -> None:
     """An id without usable shared values falls back to its own sequence."""
     _ = data.run({"accounts": [column("id", "uuid")], "orders": [column("id", "integer")]})
-    data.assert_unique_ids("orders", "id", 100)
+    assert data.has_unique_ids("orders", "id", 100)
 
 
 def test_text_ids_look_like_ids(data: Data) -> None:
@@ -171,7 +98,7 @@ def test_text_ids_look_like_ids(data: Data) -> None:
     matched = "SELECT count(*) FROM raw.t WHERE regexp_full_match(company_id, '1[0-9]{7}')"
     assert data.number(matched) == 500
     for name in ("company_id", "tax_id", "pet_id", "tiny_id", "short_id"):
-        data.assert_unique_ids("t", name, 500)
+        assert data.has_unique_ids("t", name, 500)
     assert report.generators["s.t.tax_id"] == "fakeit_person_ssn"
     assert report.generators["s.t.pet_id"] == "fakeit_animal_pet_name"
     assert report.generators["s.t.external_uuid"] == "fakeit_uuid_v4"
@@ -223,8 +150,8 @@ def test_explicit_metadata_beats_the_name_rules(data: Data) -> None:
     assert data.distinct("t", "kind_id") == 2
     assert data.number("SELECT count(*) FROM raw.t WHERE shard_id BETWEEN 50 AND 59") == 100
     assert data.number("SELECT count(*) FROM raw.t WHERE big_id > 5000") == 100
-    data.assert_unique_ids("t", "row_id", 100)
-    data.assert_unique_ids("t", "type_cd", 100)
+    assert data.has_unique_ids("t", "row_id", 100)
+    assert data.has_unique_ids("t", "type_cd", 100)
     assert data.distinct("t", "pet_cd") > 8
     assert data.distinct("t", "high_cd") > 8
     assert len(report.warnings) == 1
@@ -282,7 +209,7 @@ def test_composite_key_of_codes_and_ids(data: Data) -> None:
     )
     assert report.generators["s.plain.store_id"] == "sequence per (region_cd, label)"
     assert data.distinct("plain", "region_cd") <= 8
-    data.assert_unique_ids("scd", "label", 100)
+    assert data.has_unique_ids("scd", "label", 100)
     assert data.distinct("scd", "shop_id") <= 33
 
 
@@ -309,7 +236,7 @@ def test_composite_key_of_foreign_keys_and_accepted_values(data: Data) -> None:
     )
     assert data.overlap("bridge", "orders", "order_id") == 1
     assert data.overlap("bridge", "products", "sku") == 1
-    data.assert_unique_ids("grades", "grade", 3)
+    assert data.has_unique_ids("grades", "grade", 3)
 
 
 SCD_COLUMNS = [
@@ -374,7 +301,7 @@ def test_scd_alone_repeats_its_ids(data: Data) -> None:
 def test_tables_that_are_not_scds(data: Data, dates: list[tuple[str, str]]) -> None:
     """One lifecycle signal is not enough to repeat ids."""
     _ = data.run({"t": [column("account_id", "integer"), *itertools.starmap(column, dates)]})
-    data.assert_unique_ids("t", "account_id", 100)
+    assert data.has_unique_ids("t", "account_id", 100)
 
 
 def test_scd_with_explicit_key(data: Data) -> None:
@@ -392,7 +319,7 @@ def test_scd_with_explicit_key(data: Data) -> None:
         300,
         constraints={"b_history": [unique_set("account_id", "effective_date")]},
     )
-    data.assert_unique_ids("a_history", "version_id", 300)
+    assert data.has_unique_ids("a_history", "version_id", 300)
     assert report.generators["s.b_history.effective_date"] == "sequence per (account_id)"
     assert data.distinct("b_history", "account_id") <= 100
     ordered = "SELECT count(*) FROM raw.b_history WHERE end_date < effective_date"
@@ -507,7 +434,7 @@ def test_short_unique_text_fills_its_type(data: Data) -> None:
     """Shared short codes fall back to a sequence when suffixes collide."""
     tables = {t: [column("slot", "varchar(2)", tests=("unique", "not_null"))] for t in "ab"}
     _ = data.run(tables, counts={"a": 600, "b": 1296})
-    data.assert_unique_ids("b", "slot", 1296)
+    assert data.has_unique_ids("b", "slot", 1296)
 
 
 def test_checks_survive_sharing(data: Data) -> None:
@@ -664,7 +591,7 @@ def test_demanded_scd_ids_keep_their_generator(data: Data) -> None:
         null_rate=0.0,
         constraints={"history": [unique_set("account_id", "valid_from")]},
     )
-    data.assert_unique_ids("child", "owner", 80)
+    assert data.has_unique_ids("child", "owner", 80)
 
 
 def test_short_children_fit_parent_ids(data: Data) -> None:
@@ -751,7 +678,7 @@ def test_name_rules_never_fail(
                     and not versioned
                     and data_type not in {"boolean", "varchar(1)"}
                 ):
-                    data.assert_unique_ids(table, name, rows)
+                    assert data.has_unique_ids(table, name, rows)
             label = report.generators[f"s.{table}.{name}"]
             if name.endswith("_cd") and label.startswith("codes"):
                 assert data.distinct(table, name) <= 8
