@@ -65,7 +65,7 @@ def test_history_evidence(data: Data) -> None:
         "s.acct_hist: history (eff_dt starts validity; end_dt ends it; load_ts dates the version; "
         "curr_ind flags the current row)"
     ) in lines(report)
-    assert "s.acct_hist.acct_id: repeats (the table is a history)" in lines(report)
+    assert "s.acct_hist.acct_id: one for each thing (the table is a history)" in lines(report)
     rejected = lines(report, rejected=True)
     assert (
         "s.rates: not a history (eff_dt starts validity; no end, load date or current flag)"
