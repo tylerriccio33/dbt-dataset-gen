@@ -1,6 +1,7 @@
 from importlib.metadata import version
 
 from dbt_dataset_gen.api import GenerationReport, generate
+from dbt_dataset_gen.decisions import Decision
 from dbt_dataset_gen.errors import (
     CheckConstraintWarning,
     CyclicRelationshipError,
@@ -22,6 +23,7 @@ __all__ = [
     "CyclicRelationshipError",
     "DatasetGenError",
     "DatasetGenWarning",
+    "Decision",
     "GenerationReport",
     "ImpossibleConstraintError",
     "ManifestError",

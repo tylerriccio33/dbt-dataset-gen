@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from dbt_dataset_gen.inference.words import is_past_event
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -109,7 +111,10 @@ def latest(names: Sequence[str]) -> str:
 
 
 def order_updates(plan: TablePlan, after: int) -> list[str]:
-    """Return UPDATEs that move each ordered column to a random point after its predecessors."""
+    """Return UPDATEs that move each ordered column to a random point after its predecessors.
+
+    It stays in the past unless its name is that of an end or a maturity.
+    """
     return [
         _move_after(plan, STAGE, name, preds, f"__rn > {after} AND {ident(name)} IS NOT NULL")
         for name, preds in plan.orderings
@@ -128,12 +133,15 @@ def reorder_updates(plan: TablePlan) -> list[str]:
 
 def _move_after(plan: TablePlan, table: str, name: str, preds: Sequence[str], where: str) -> str:
     sql_type = next(c.sql_type for c in plan.columns if c.name == name)
-    offset = (
-        "CAST(floor(random() * 366) AS INTEGER)"
-        if sql_type.sql == "DATE"
-        else "to_seconds(CAST(floor(random() * 31536000) AS BIGINT))"
-    )
     col, prev = ident(name), latest(preds)
+    now = f"CAST(now() AS {sql_type.sql})"
+    if sql_type.sql == "DATE":
+        days = f"least(365, greatest(0, {now} - {prev}))" if is_past_event(name) else "365"
+        offset = f"CAST(floor(random() * ({days} + 1)) AS INTEGER)"
+    else:
+        ago = f"epoch({now}) - epoch({prev})"
+        seconds = f"least(31536000, greatest(0, {ago}))" if is_past_event(name) else "31536000"
+        offset = f"to_seconds(CAST(floor(random() * {seconds}) AS BIGINT))"
     return (
         f"UPDATE {table} SET {col} = CAST({prev} + {offset} AS {sql_type.sql}) "  # ruff: ignore[suspicious-sql-string-construction]
         f"WHERE {where} AND {prev} IS NOT NULL"

@@ -1,93 +1,87 @@
-from collections.abc import Mapping, Sequence
-from operator import itemgetter
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 from dbt_dataset_gen.columns import ColumnPlan
-from dbt_dataset_gen.manifest import SourceTable
-from dbt_dataset_gen.semantics import is_id, normalize
-from dbt_dataset_gen.types import Family, SqlType
+from dbt_dataset_gen.inference.vocabulary import DATE_WORDS, LIFECYCLES
+from dbt_dataset_gen.inference.words import normalize
+from dbt_dataset_gen.types import Family
 
 _DATES = frozenset({Family.DATE, Family.TIMESTAMP})
-
-# Lifecycle words, by stage. Columns that share the rest of their name keep the stage order.
-_VALIDITY = {
-    **dict.fromkeys(("start", "begin", "from", "opened"), 0),
-    **dict.fromkeys(("effective", "eff"), 1),
-    **dict.fromkeys(
-        ("end", "until", "to", "expiry", "expiration", "expires", "stop", "finish", "closed"),
-        2,
-    ),
-}
-_AUDIT = {
-    **dict.fromkeys(("created", "create", "inserted"), 0),
-    **dict.fromkeys(("updated", "modified", "changed"), 1),
-    **dict.fromkeys(("deleted", "removed"), 2),
-}
-
-_ENDS = frozenset(word for word, stage in _VALIDITY.items() if stage == max(_VALIDITY.values()))
-# Deletion dates alone do not version a row.
-_VERSIONS = _ENDS | (_AUDIT.keys() - {"deleted", "removed"}) | {"loaded", "load", "insert"}
-_FLAGS = frozenset({"is", "flag", "flg", "ind", "indicator", "row", "record", "version", "yn"})
+# `valid_to` ends something, but `from_acct_open_dt` opens it.
+_ONLY_LAST = frozenset({"from", "to"})
 
 
-def _starts_validity(tokens: set[str]) -> bool:
-    effective = len(tokens & {"effective", "eff"}) > 0
-    valid_from = len(tokens & {"valid", "row"}) > 0 and len(tokens & {"from", "start"}) > 0
-    return tokens.isdisjoint(_ENDS) and (effective or valid_from)
+@dataclass(frozen=True)
+class Ordering:
+    """A date column that belongs after others, and why it cannot move there, if it cannot."""
+
+    column: str
+    after: tuple[str, ...]
+    obstacle: str | None
 
 
-def is_scd(table: SourceTable, types: Mapping[str, SqlType]) -> bool:
-    """Return whether the columns look like a slowly changing dimension, which repeats its ids.
+@dataclass(frozen=True)
+class _Stage:
+    """Where a date stands: in which lifecycle, of what, stored how, and how far along."""
 
-    It has an id and a date when a row takes effect. It also has a load date, an end date or a
-    current flag.
-    """
-    tokens = {c.name: set(normalize(c.name).split("_")) for c in table.columns}
-    dates = [n for n in tokens if types[n].family in _DATES]
-    starts = {n for n in dates if _starts_validity(tokens[n])}
-    versioned = any(n not in starts and not tokens[n].isdisjoint(_VERSIONS) for n in dates)
-    flagged = any(t == {"current"} or ("current" in t and t & _FLAGS) for t in tokens.values())
-    return any(is_id(n) for n in tokens) and len(starts) > 0 and (versioned or flagged)
+    lifecycle: int
+    of: tuple[str, ...]
+    sql: str
+    rank: int
+
+    def precedes(self, other: "_Stage") -> bool:
+        same = (self.lifecycle, self.of, self.sql) == (other.lifecycle, other.of, other.sql)
+        return same and self.rank < other.rank
 
 
-def order_dates(
-    columns: Sequence[ColumnPlan], overridden: set[str]
-) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Pair date columns like start_dt/effective_dt/end_dt so later stages never precede earlier.
+def _stage(col: ColumnPlan) -> _Stage | None:
+    words = [w for w in normalize(col.name).split("_") if w not in DATE_WORDS]
+    for lifecycle, stages in enumerate(LIFECYCLES):
+        staged = [w for w in words[:-1] if w in stages and w not in _ONLY_LAST]
+        staged += [w for w in words[-1:] if w in stages]
+        if len(staged) > 0:
+            of = tuple(w for w in words if w not in staged)
+            return _Stage(lifecycle, of, col.sql_type.sql, stages[staged[-1]])
+    return None
+
+
+def order_dates(columns: Sequence[ColumnPlan], overridden: set[str]) -> tuple[Ordering, ...]:
+    """Pair dates like start_dt/effective_dt/end_dt so later stages never precede earlier ones.
 
     Unique, keyed, related and enumerated values are final, so they can only anchor others.
 
     Returns:
-        Each column to move, with the columns it must follow.
+        Each column of a later stage, earlier stages first, with the columns it must follow.
     """
-    groups: dict[tuple[int, tuple[str, ...], str], list[tuple[int, ColumnPlan]]] = {}
-    for col in columns:
-        if col.sql_type.family not in _DATES:
-            continue
-        tokens = normalize(col.name).split("_")
-        for family, stages in enumerate((_VALIDITY, _AUDIT)):
-            ranks = [stages[t] for t in tokens if t in stages]
-            if len(ranks) > 0:
-                stem = tuple(t for t in tokens if t not in stages)
-                key = (family, stem, col.sql_type.sql)
-                groups.setdefault(key, []).append((ranks[-1], col))
-                break
+    dated = [(c, _stage(c)) for c in columns if c.sql_type.family in _DATES]
+    staged = [(c, s) for c, s in dated if s is not None]
+    staged.sort(key=lambda item: (item[1].lifecycle, item[1].rank))
     # A numbered column restarts for these, so moving them after the numbering breaks its key.
     numbered_by = {n for c in columns for n in c.partition}
-    orderings: list[tuple[int, str, tuple[str, ...]]] = []
-    for members in groups.values():
-        for rank, col in members:
-            movable = (
-                col.unique_sql is None
-                and col.fk is None
-                and col.accepted is None
-                and col.name not in overridden
-            )
-            preds = tuple(
-                c.name
-                for r, c in members
-                if r < rank
-                and (c.unique_sql is None or (c.is_numbered and col.name not in numbered_by))
-            )
-            if movable and len(preds) > 0:
-                orderings.append((rank, col.name, preds))
-    return tuple((name, preds) for _, name, preds in sorted(orderings, key=itemgetter(0)))
+    orderings: list[Ordering] = []
+    for col, stage in staged:
+        earlier = [c for c, s in staged if s.precedes(stage)]
+        anchors = [
+            c.name
+            for c in earlier
+            if c.unique_sql is None or (c.is_numbered and col.name not in numbered_by)
+        ]
+        if len(earlier) == 0:
+            continue
+        obstacle = _obstacle(col, overridden)
+        if obstacle is None and len(anchors) == 0:
+            obstacle = "a key decides the earlier dates"
+        names = [c.name for c in earlier] if obstacle is not None else anchors
+        orderings.append(Ordering(col.name, tuple(names), obstacle))
+    return tuple(orderings)
+
+
+def _obstacle(col: ColumnPlan, overridden: set[str]) -> str | None:
+    """Return what decides the values of a date, so that they cannot move."""
+    if col.unique_sql is not None:
+        return "a key decides its values"
+    if col.fk is not None:
+        return "a relationship decides its values"
+    if col.accepted is not None:
+        return "accepted_values decide its values"
+    return "its meta decides its values" if col.name in overridden else None
