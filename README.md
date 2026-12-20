@@ -18,13 +18,16 @@ At most, it looks real: column names pick fakeit generators (`email`, `phone_num
 
 ## How names shape the data
 
-Sources rarely declare every key, so column names fill the gaps. Names match across case and
-style: `accountId` is `account_id`.
+Sources rarely declare every key, so column names fill the gaps. Names match across case, style
+and the usual abbreviations: `accountId` and `ACCT_ID` are `account_id`. Neighbours settle the
+ambiguous ones, so `curr_cd` is a currency and `curr_ind` tells whether a row is current.
 
 | Column | Data |
 | --- | --- |
 | Last word is `id` | Never NULL. Unique in its own table, and repeats in the others. |
-| Last word is `cd` | About eight codes. `country_cd`, `state_cd`, `currency_cd` and `language_cd` use real ones. |
+| Last word is `cd` | About eight codes. `country_cd`, `state_cd`, `currency_cd`, `zip_cd` and `language_cd` use real ones. |
+| `*_ind`, `*_flg`, `*_flag`, `*_yn`, `*_sw`, `is_*`, `has_*` | `Y`/`N` in text, 1/0 in numbers. `dr_cr_ind` holds `D`/`C`. |
+| Dates of one lifecycle, like `appl_dt`, `open_dt` and `close_dt` | In that order. Closing and deletion dates are mostly NULL. |
 | Same name in several tables | One table is the home, and the others reuse its values. |
 
 Ids and codes take all the values they can from the home table. Unique columns add their own once
@@ -45,6 +48,8 @@ Ids also repeat in their own table in these cases:
   `valid_from`. It also has a load date, an end of validity or a current flag.
 - The type holds too few values, or a check constraint limits the column. You get a
   `RepeatingIdWarning`.
+
+A flag takes the `accepted_values` of a column with the same name in another table, if there are any.
 
 The strongest rule wins, in this order:
 
@@ -72,6 +77,17 @@ from dbt_dataset_gen import generate
 
 report = generate(".", "test.duckdb", rows=500, rows_per_table={"shop.orders": 2000})
 ```
+
+## See what the names decided
+
+`-v` prints each conclusion with its evidence to stderr. `-vv` adds the rejected guesses.
+
+```text
+shop.acct_hist: history (eff_dt starts validity; end_dt ends it; curr_ind flags the current row)
+shop.txn.acct_id: takes values from shop.accounts.account_id (that table is named after it)
+```
+
+In Python, read `report.decisions` or the `dbt_dataset_gen` logger.
 
 ## Notes
 
