@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from dbt_dataset_gen import GenerationReport
+from dbt_dataset_gen.shapes import timeline
 from tests.helpers import Data, Spec, check, column, relationship, unique_set
 from tests.history_checks import History, broken
 from tests.test_lookups import accepts, orphans
@@ -465,3 +466,43 @@ def test_births_with_a_time(data: Data) -> None:
     found = History(loads=("load_ts",), open_date="created_ts")
     assert problems(data, found) == {}
     assert data.number("SELECT count(*) FROM raw.acct_hist WHERE eff_dt < DATE '2020-03-05'") == 0
+
+
+@pytest.mark.parametrize("kind", ["date", "timestamp"])
+@pytest.mark.parametrize("upper", [False, True])
+def test_birth_is_the_same_without_a_base(data: Data, kind: str, upper: bool) -> None:
+    """Without a base, the date of birth of a thing stays and the attributes still vary."""
+    fix = str.upper if upper else str.lower
+    columns = [
+        column(fix("acct_id"), "bigint"),
+        column(fix("acct_nm"), "varchar"),
+        column(fix("acct_stat_cd"), "varchar(3)"),
+        column(fix("open_dt"), "date"),
+        column(fix("cust_id"), "bigint"),
+        column(fix("bal_amt"), "decimal(18,2)"),
+        column(fix("eff_dt"), kind),
+        column(fix("end_dt"), kind),
+        column(fix("curr_ind"), "varchar(1)"),
+    ]
+    other = {"cust": [column("cust_id", "bigint")], "txn": [column("txn_id", "bigint")]}
+    _ = data.run({"acct_hist": columns, **other}, rows=300)
+    moved = (
+        "SELECT count(*) FROM (SELECT {k} FROM raw.acct_hist GROUP BY 1 "
+        "HAVING count(DISTINCT {c}) > 1)"
+    )
+    assert data.number(moved.format(k=fix("acct_id"), c=fix("open_dt"))) == 0
+    assert data.number(moved.format(k=fix("acct_id"), c=fix("cust_id"))) == 0
+    assert data.number(moved.format(k=fix("acct_id"), c=fix("bal_amt"))) > 0
+    first = f"SELECT count(*) FROM raw.acct_hist WHERE {fix('eff_dt')} < {fix('open_dt')}"  # ruff: ignore[suspicious-sql-string-construction]
+    assert data.number(first) == 0
+
+
+def test_load_follows_a_start_that_the_zone_skips(data: Data) -> None:
+    """At 02:30 on 2021-03-14 a zone of the US skips ahead, and the load is not before the start."""
+    _ = data.conn.execute("SET TimeZone = 'America/New_York'")
+    sql = timeline.load(timeline.Unit.SECOND, 0, None, zoned=True).replace(
+        "__s", "TIMESTAMP '2021-03-14 02:30:00'"
+    )
+    sql = sql.replace("__k", "1").replace("__v", "1")
+    stored = "CAST(CAST(TIMESTAMP '2021-03-14 02:30:00' AS TIMESTAMPTZ) AS TIMESTAMP)"
+    assert data.number(f"SELECT CAST({sql} >= {stored} AS INTEGER)") == 1

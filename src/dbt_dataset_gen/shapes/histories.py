@@ -17,12 +17,10 @@ Without a base, the shape makes the things itself, one for about each three rows
 from dataclasses import dataclass, field, replace
 
 from dbt_dataset_gen.checks import all_checks, excludes_null
-from dbt_dataset_gen.inference.vocabulary import LIFECYCLES, ROW_ENDS
-from dbt_dataset_gen.inference.words import normalize
 from dbt_dataset_gen.scope import Scope
 from dbt_dataset_gen.sequences import capacity, peer_values, sequence
 from dbt_dataset_gen.shapes import timeline
-from dbt_dataset_gen.shapes.layout import Layout, find_layout
+from dbt_dataset_gen.shapes.layout import Layout, find_layout, is_birth
 from dbt_dataset_gen.shapes.sharing import copied
 from dbt_dataset_gen.shapes.spine import NoShape, Spine, SpineColumn
 from dbt_dataset_gen.shapes.timeline import Birth, Query, Unit
@@ -30,13 +28,10 @@ from dbt_dataset_gen.sql import ident, literal, qualified
 from dbt_dataset_gen.types import Family, SqlType
 
 _LABEL = "history"
-_BIRTH_STAGE = 2
 AVERAGE = 3
 # The last date of each type that holds less than 9999-12-31.
 _FOREVER = {"TIMESTAMP_NS": "2262-04-11"}
 _FLAGS = (("Y", "N"), ("y", "n"), ("T", "F"), ("true", "false"), ("yes", "no"), ("1", "0"))
-_BIRTH = frozenset(w for w, stage in LIFECYCLES[0].items() if stage <= _BIRTH_STAGE) - {"from"}
-_BIRTH |= frozenset(w for w, stage in LIFECYCLES[1].items() if stage == 0)
 _WIDER = {
     Family.STRING: SqlType(Family.STRING, "VARCHAR"),
     Family.INT: SqlType(Family.INT, "HUGEINT", bits=128),
@@ -153,7 +148,7 @@ def _shared(scope: Scope, layout: Layout) -> list[_Filled]:
     """Return the columns that the history has of its base."""
     base = layout.base
     if base is None:
-        return []
+        return _born(scope, layout)
     table = scope.catalog.tables[base.uid].key
     found: list[_Filled] = []
     for name in (*layout.key, *layout.stable, *layout.changing):
@@ -166,6 +161,17 @@ def _shared(scope: Scope, layout: Layout) -> list[_Filled]:
         else:
             found.append(_Filled(column, ident(name)))
     return found
+
+
+def _born(scope: Scope, layout: Layout) -> list[_Filled]:
+    """Return the dates of birth of the things that the shape made, before their first version."""
+    return [
+        _Filled(
+            SpineColumn(name, scope.types[name], "is the same in every version of a thing"),
+            timeline.birth(),
+        )
+        for name in layout.stable
+    ]
 
 
 def _differs(layout: Layout, name: str, *, nullable: bool) -> str:
@@ -207,9 +213,7 @@ def _births(scope: Scope, layout: Layout) -> list[tuple[str, Family]]:
     return [
         (c.name, types[c.name].family)
         for c in scope.catalog.tables[uid].columns
-        if types[c.name].family in {Family.DATE, Family.TIMESTAMP}
-        and not _BIRTH.isdisjoint(words := normalize(c.name).split("_"))
-        and ROW_ENDS.isdisjoint(words)
+        if types[c.name].family in {Family.DATE, Family.TIMESTAMP} and is_birth(c.name)
     ]
 
 
@@ -242,8 +246,9 @@ def _dates(scope: Scope, layout: Layout, unit: Unit | None) -> list[_Filled]:
     if layout.end is not None:
         found.append(_ending(scope, layout.end))
     loads: str | None = None
+    zoned = layout.begin is not None and scope.types[layout.begin].sql == "TIMESTAMPTZ"
     for position, name in enumerate(layout.loads):
-        loads = timeline.load(unit, position, loads)
+        loads = timeline.load(unit, position, loads, zoned=zoned)
         column = SpineColumn(name, scope.types[name], "is not before its version starts")
         found.append(_Filled(column, loads))
     return found

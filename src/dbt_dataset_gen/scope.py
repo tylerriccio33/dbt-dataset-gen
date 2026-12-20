@@ -78,6 +78,14 @@ class Scope:
         spec = self.spec(name)
         return spec.not_null or spec.primary_key or is_id(name)
 
+    def is_referenced(self, name: str) -> bool:
+        """Return whether the relationship of a column in some table refers to this column."""
+        return any(
+            c.relationship is not None
+            and (c.relationship.parent, c.relationship.field) == (self.uid, name)
+            for _, c in self.catalog.columns()
+        )
+
     def is_distinct(self, ref: Ref) -> bool:
         """Return whether a column of an earlier table has distinct values and no NULL."""
         return self.is_required(ref) and frozenset({ref[1]}) in self.keys_of(ref[0])

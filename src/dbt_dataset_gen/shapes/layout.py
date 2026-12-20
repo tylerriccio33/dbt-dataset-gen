@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from dbt_dataset_gen.inference.history import Versions, find_versions
+from dbt_dataset_gen.inference.vocabulary import LIFECYCLES, ROW_ENDS
 from dbt_dataset_gen.inference.words import is_id, normalize
 from dbt_dataset_gen.manifest import ColumnSpec
 from dbt_dataset_gen.scope import Scope
@@ -14,6 +15,9 @@ from dbt_dataset_gen.types import Family
 _DATES = frozenset({Family.DATE, Family.TIMESTAMP})
 # Types whose values a later version may change. Dates identify or order, so they stay.
 _CHANGING = frozenset({Family.STRING, Family.INT, Family.DECIMAL, Family.FLOAT, Family.BOOL})
+_BIRTH_STAGE = 2
+_BIRTH = frozenset(w for w, stage in LIFECYCLES[0].items() if stage <= _BIRTH_STAGE) - {"from"}
+_BIRTH |= frozenset(w for w, stage in LIFECYCLES[1].items() if stage == 0)
 _KEYS = frozenset({"id", "key", "sk", "uuid", "guid"})
 _KEY_TYPES = frozenset({Family.INT, Family.DECIMAL, Family.STRING, Family.UUID})
 _NUMBERS_ROWS = frozenset({"sk", "key", "uuid", "guid"})
@@ -51,6 +55,12 @@ class Layout:
         return tuple(c for c in (self.begin, self.end, *self.loads) if c is not None)
 
 
+def is_birth(name: str) -> bool:
+    """Return whether a column says when a thing began: `open_dt`, `created_at`."""
+    words = normalize(name).split("_")
+    return not _BIRTH.isdisjoint(words) and ROW_ENDS.isdisjoint(words)
+
+
 def find_layout(scope: Scope, *, sizing: bool = False) -> Layout | NoShape:
     """Return what each column does, or why the table has no versions of things.
 
@@ -72,7 +82,7 @@ def find_layout(scope: Scope, *, sizing: bool = False) -> Layout | NoShape:
     key = _key(base, own, scope, sizing=sizing)
     if isinstance(key, NoShape):
         return key
-    stable, changing = _changes(scope, base, key)
+    stable, changing = _changes(scope, base, key, {*used, *key})
     layout = Layout(
         base, key, own, stable, changing, surrogates, begin,
         found.ends[0] if len(found.ends) > 0 else None, loads, found.flags, found.counters,
@@ -133,11 +143,19 @@ def _key(
 
 
 def _changes(
-    scope: Scope, base: Base | None, key: tuple[str, ...]
+    scope: Scope, base: Base | None, key: tuple[str, ...], taken: set[str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return the shared columns that stay the same, and those that versions may change."""
+    """Return the shared columns that stay the same, and those that versions may change.
+
+    Without a base, the dates of birth are the only ones that stay the same.
+    """
     if base is None:
-        return (), ()
+        births = (
+            c.name
+            for c in scope.table.columns
+            if c.name not in taken and scope.types[c.name].family in _DATES and is_birth(c.name)
+        )
+        return tuple(births), ()
     stable: list[str] = []
     changing: list[str] = []
     for name, theirs in base.shared.items():
