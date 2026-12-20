@@ -696,3 +696,11 @@ def test_name_rules_never_fail(
             label = report.generators[f"s.{table}.{name}"]
             if name.endswith("_cd") and label.startswith("codes"):
                 assert data.distinct(table, name) <= 8
+
+
+def test_parent_never_loses_all_its_values_to_nulls(data: Data) -> None:
+    """A column that a relationship refers to has values even when every other column is NULL."""
+    parent = [column("grp_cd", "varchar(4)")]
+    child = [column("grp_cd", "varchar(4)", tests=(relationship("grp", "grp_cd"),))]
+    _ = data.run({"grp": parent, "item": child}, counts={"grp": 1, "item": 20}, null_rate=1.0)
+    assert data.number("SELECT count(grp_cd) FROM raw.grp") == 1

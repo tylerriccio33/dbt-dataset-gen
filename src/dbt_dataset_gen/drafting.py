@@ -213,7 +213,18 @@ def _id_role(scope: Scope, spec: ColumnSpec) -> tuple[Role, Decision]:
 
 
 def _null_rate(scope: Scope, spec: ColumnSpec) -> tuple[float, Decision | None]:
-    """Return how often a nullable column is NULL."""
+    """Return how often a nullable column is NULL.
+
+    A column that a relationship refers to is never NULL by chance. Else a parent with few rows
+    could have no value for its children.
+    """
+    rate, gaps = _usual_null_rate(scope, spec)
+    if spec.meta.null_rate is None and scope.is_referenced(spec.name):
+        return 0.0, gaps
+    return rate, gaps
+
+
+def _usual_null_rate(scope: Scope, spec: ColumnSpec) -> tuple[float, Decision | None]:
     if spec.meta.null_rate is not None:
         return spec.meta.null_rate, None
     rate = scope.null_rate

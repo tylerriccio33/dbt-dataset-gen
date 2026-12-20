@@ -88,13 +88,16 @@ def start(unit: Unit) -> str:
     return f"__anchor + to_seconds({offset})"
 
 
-def load(unit: Unit, position: int, after: str | None) -> str:
+def load(unit: Unit, position: int, after: str | None, *, zoned: bool = False) -> str:
     """Return SQL for a timestamp that is no earlier than the version begins and not ahead.
 
-    It is no earlier than `after`, the SQL of the load before it, if there is one.
+    It is no earlier than `after`, the SQL of the load before it, if there is one. With a `zoned`
+    start, a time that the zone skips moves on. The load then follows the start that the column
+    holds.
     """
     lag = f"to_seconds(CAST(hash(__k, __v, {position}) % {_LAG[unit]} AS BIGINT))"
-    since = "CAST(__s AS TIMESTAMP)" if after is None else after
+    begins = "CAST(CAST(__s AS TIMESTAMPTZ) AS TIMESTAMP)" if zoned else "CAST(__s AS TIMESTAMP)"
+    since = begins if after is None else after
     return f"least({since} + {lag}, {NOW})"
 
 
@@ -155,6 +158,11 @@ def _anchor(unit: Unit, births: Sequence[Birth]) -> str:
         known = [f"CAST({ident(b.column)} AS TIMESTAMP)" for b in births]
     born = f"coalesce(greatest({', '.join(known)}), {fallback})" if len(known) > 0 else fallback
     return f"least({born}, {today})"
+
+
+def birth() -> str:
+    """Return SQL for the birth of a thing that has no base: days before its first version."""
+    return "CAST(__anchor AS TIMESTAMP) - to_days(CAST(1 + hash(__k, 3) % 365 AS INTEGER))"
 
 
 def _day(birth: Birth) -> str:
