@@ -4,15 +4,15 @@ from pathlib import Path
 import pytest
 
 from dbt_dataset_gen.errors import ManifestError, UnsupportedTestWarning
+from dbt_dataset_gen.jsonread import Json
 from dbt_dataset_gen.manifest import (
-    ColumnMeta,
-    Json,
     Relationship,
     SourceTable,
     load_manifest,
     parse_manifest,
     upstream_name,
 )
+from dbt_dataset_gen.meta import ColumnMeta, TableMeta
 
 FIXTURES = Path(__file__).parent / "fixtures" / "manifests"
 CUSTOMERS = "source.shop_project.shop.customers"
@@ -124,6 +124,38 @@ def test_bad_meta(options: Json, match: str) -> None:
     columns: dict[str, object] = {"c": {"name": "c", "meta": {"dataset_gen": options}}}
     with pytest.raises(ManifestError, match=match):
         _ = parse_manifest({"sources": {"x": _source(columns)}}, ["models"])
+
+
+@pytest.mark.parametrize(
+    ("options", "match"),
+    [
+        ({"role": "histroy"}, "unknown role 'histroy'; use one of entity, event, lookup"),
+        ({"role": ["copy"]}, "unknown role"),
+        ({"base": "s.t"}, "must be another table, as source_name.table_name"),
+        ({"base": "acct"}, "base 'acct' must be another table"),
+        ({"base": 3}, "base 3 must be another table"),
+        ({"role": "lookup", "base": "s.u"}, "a table with the role lookup has no base"),
+        ({"role": "none", "base": "s.u"}, "a table with the role none has no base"),
+        ({"rows": 3}, "unknown dataset_gen options"),
+    ],
+)
+def test_bad_table_meta(options: Json, match: str) -> None:
+    """Invalid `dataset_gen` options of a table raise an error that names it."""
+    sources = {"t": _source(meta={"dataset_gen": options}), "u": _source(name="u")}
+    with pytest.raises(ManifestError, match=match):
+        _ = parse_manifest({"sources": sources}, ["models"])
+
+
+def test_table_meta() -> None:
+    """The role and the base come from `config.meta`, or else from `meta`."""
+    older = {"dataset_gen": {"role": "history", "base": "s.u"}}
+    sources = {
+        "t": _source(meta=older),
+        "u": _source(name="u", meta=older, config={"meta": {"dataset_gen": {"role": "none"}}}),
+    }
+    tables = _tables({"sources": sources})
+    assert tables["t"].meta == TableMeta("history", "s.u")
+    assert tables["u"].meta == TableMeta("none")
 
 
 def test_meta_without_config() -> None:

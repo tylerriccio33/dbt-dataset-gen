@@ -1,0 +1,338 @@
+"""Decides what one row of each table is, and which table it derives from."""
+
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+
+from dbt_dataset_gen.decisions import Decision
+from dbt_dataset_gen.errors import ManifestError
+from dbt_dataset_gen.inference.code_values import KNOWN_CODES
+from dbt_dataset_gen.inference.codes import key_stem
+from dbt_dataset_gen.inference.evidence import Claim, Subject, Verdict, weigh
+from dbt_dataset_gen.inference.history import infer_history
+from dbt_dataset_gen.inference.lookups import LookupColumns, find_lookup
+from dbt_dataset_gen.inference.markers import (
+    DERIVED,
+    LIST_WORDS,
+    REPEATING,
+    Marker,
+    TableRole,
+)
+from dbt_dataset_gen.inference.names import Part, TableName, parse_name, singular
+from dbt_dataset_gen.manifest import SourceTable
+from dbt_dataset_gen.types import SqlType
+
+R = TableRole
+# Which word decides if a name has several, like `acct_bal_dly_hist` or `txn_dtl_smry`.
+_ORDER = (R.PERIODIC, R.HISTORY, R.BRIDGE, R.AGGREGATE, R.DETAIL, R.LOOKUP)
+_NOUNS = {
+    R.PERIODIC: "periodic",
+    R.AGGREGATE: "an aggregate",
+    R.ENTITY: "an entity",
+    R.EVENT: "an event",
+}
+# Things with many rows of their own, although they also have codes.
+_THINGS = frozenset({"product"})
+
+
+def noun(role: TableRole) -> str:
+    """Return the role as it reads in a sentence: `a history`."""
+    return _NOUNS.get(role, f"a {role}")
+
+
+@dataclass(frozen=True)
+class TableKind:
+    """What one row of a table is, and where the conclusion comes from.
+
+    `entity` is the thing that the table is about, as words. `base` is the table that it derives
+    from, if that is among the sources. `is_given` tells that the meta says so. `periods` holds
+    what the name says of a periodic table, like `day`.
+    """
+
+    role: TableRole
+    name: TableName
+    entity: tuple[str, ...]
+    base: str | None = None
+    lookup: LookupColumns | None = None
+    periods: frozenset[str] = frozenset()
+    decisions: tuple[Decision, ...] = ()
+    is_given: bool = False
+
+    @property
+    def is_derived(self) -> bool:
+        """Whether the thing that the table is about has rows of its own elsewhere."""
+        return self.role in DERIVED
+
+
+@dataclass(frozen=True)
+class Roles:
+    """The kind of every table by id. No table is, directly or not, its own base."""
+
+    kinds: Mapping[str, TableKind]
+
+    def grain(self, uid: str) -> TableRole:
+        """Return what one row is, where a copy has the rows of its base."""
+        kind = self.kinds[uid]
+        if kind.role == R.COPY:
+            return R.ENTITY if kind.base is None else self.grain(kind.base)
+        return kind.role
+
+    def repeats_things(self, uid: str) -> bool:
+        """Return whether a table has several rows for the same thing."""
+        return self.grain(uid) in REPEATING
+
+    def names_id(self, uid: str, column: str) -> bool:
+        """Return whether the table is about what an id names, like `fact_txn` and `txn_id`.
+
+        A bare `id` names the table that it is in.
+        """
+        stem = key_stem(column)
+        if stem is None or len(stem) == 0:
+            return stem is not None
+        words = tuple(singular(w) for w in stem.split("_"))
+        kind = self.kinds[uid]
+        return any(name[-len(words) :] == words for name in (kind.entity, kind.name.words))
+
+    def numbers_rows(self, uid: str, column: str) -> bool:
+        """Return whether an id is of the rows and not of the thing: `acct_hist_id`."""
+        stem, kind = key_stem(column), self.kinds[uid]
+        if stem is None or len(stem) == 0:
+            return stem is not None and self.grain(uid) != R.HISTORY
+        words = tuple(singular(w) for w in stem.split("_"))
+        return (
+            kind.name.words[-len(words) :] == words
+            and kind.entity[-len(words) :] != words
+            and kind.name.stop < len(kind.name.words)
+        )
+
+
+def infer_roles(
+    tables: Mapping[str, SourceTable], types: Mapping[str, Mapping[str, SqlType]]
+) -> Roles:
+    """Return the kind of every table, from its meta, its name and its columns in that order."""
+    subjects = [Subject(t, parse_name(t.name), types[uid]) for uid, t in tables.items()]
+    return Roles(_without_cycles({s.table.unique_id: _classify(s, subjects) for s in subjects}))
+
+
+def _classify(subject: Subject, subjects: Sequence[Subject]) -> TableKind:
+    meta = subject.table.meta
+    if meta.role is not None or meta.base is not None:
+        return _declared(subject, subjects)
+    rejected: list[Decision] = []
+    refuted: set[Part] = set()
+    for claim in _claims(subject, subjects):
+        verdict = weigh(claim)
+        if verdict.holds:
+            return _kind(claim, verdict, rejected)
+        rejected.append(_rejection(claim, verdict))
+        if claim.word is not None and not claim.marker.clear:
+            refuted |= {p for p in subject.name.parts if p.marker.role == claim.role}
+    return _plain(subject, rejected, refuted)
+
+
+def _kind(claim: Claim, verdict: Verdict, rejected: Sequence[Decision]) -> TableKind:
+    subject, base = claim.subject, claim.base if claim.role in DERIVED else None
+    where = "" if base is None else f", based on {base.table.key}"
+    decision = Decision(subject.table.key, None, f"{claim.role}{where}", verdict.evidence)
+    return TableKind(
+        role=claim.role,
+        name=subject.name,
+        entity=subject.name.core,
+        base=None if base is None else base.table.unique_id,
+        lookup=verdict.lookup,
+        periods=frozenset(p.kind for p in subject.name.parts if p.marker.role == R.PERIODIC),
+        decisions=(*rejected, decision),
+    )
+
+
+def _rejection(claim: Claim, verdict: Verdict) -> Decision:
+    table = claim.subject.table.key
+    return Decision(table, None, f"not {noun(claim.role)}", verdict.evidence, rejected=True)
+
+
+def _plain(subject: Subject, rejected: Sequence[Decision], refuted: set[Part]) -> TableKind:
+    """Return the kind of a table that holds the things themselves."""
+    name = subject.name
+    # A layer in front or a version says nothing about the thing, even without another table.
+    entity = name.entity(
+        frozenset(
+            p
+            for p in refuted
+            if not p.marker.clear and not p.is_version and (p.marker.layer is None or p.index > 0)
+        )
+    )
+    word = next((p for p in name.parts if p.marker.kind == "fact"), None)
+    role, why = R.ENTITY, None
+    if word is not None:
+        role, why = R.EVENT, f"{word.word} marks one"
+    elif subject.is_event:
+        role, why = R.EVENT, f"a {name.core[-1]} happens only once"
+    else:
+        word = next((p for p in name.parts if p.word in {"dim", "mstr", "mst", "master"}), None)
+        why = None if word is None else f"{word.word} marks one"
+    if why is not None:
+        rejected = [*rejected, Decision(subject.table.key, None, role, (why,))]
+    return TableKind(role, name, entity, decisions=tuple(rejected))
+
+
+def _declared(subject: Subject, subjects: Sequence[Subject]) -> TableKind:
+    """Return the kind that the meta of the table gives, with the rest read from its name."""
+    table, meta = subject.table, subject.table.meta
+    if meta.role == "none":
+        decision = Decision(table.key, None, R.ENTITY, ("its meta turns the roles off",))
+        return TableKind(R.ENTITY, subject.name, subject.name.words, decisions=(decision,))
+    role = _named_role(subject) if meta.role is None else TableRole(meta.role)
+    base = next((s for s in subjects if s.table.key == meta.base), None)
+    evidence = ["its meta says so"]
+    if meta.base is None and role in DERIVED:
+        base = _find_base(subject, role, subjects)
+    elif meta.base is not None and base is None:
+        evidence.append(f"{meta.base} is not selected")
+    lookup = None
+    if role == R.LOOKUP:
+        lookup = find_lookup(subject.name, table, subject.types, any_key=True)
+    claim = Claim(subject, role, None, Marker(role, role), base)
+    kind = _kind(claim, Verdict(holds=True, evidence=tuple(evidence), lookup=lookup), [])
+    return replace(kind, is_given=meta.base is not None)
+
+
+def _named_role(subject: Subject) -> TableRole:
+    """Return the role for a table whose meta gives only a base."""
+    said = {p.marker.role for p in subject.name.parts}
+    return next((r for r in _ORDER if r in said and r in DERIVED), R.COPY)
+
+
+def _claims(subject: Subject, subjects: Sequence[Subject]) -> Iterator[Claim]:
+    """Yield what the table may be, the most likely first."""
+    parts, core = subject.name.parts, subject.name.core
+    is_list = core[-1] in LIST_WORDS or ("_".join(core) in KNOWN_CODES and core[-1] not in _THINGS)
+    copies = [p for p in parts if p.marker.role == R.COPY]
+    original = _find_original(subject, subjects) if len(copies) > 0 else None
+    if original is not None:
+        yield _claim(subject, _clearest(copies), original)
+    for role in _ORDER:
+        words = [p for p in parts if p.marker.role == role]
+        if len(words) > 0:
+            base = None
+            if role in DERIVED:
+                base = _find_base(subject, role, subjects)
+            elif not is_list:
+                base = _find_things(subject, subjects)
+            yield _claim(subject, _clearest(words), base)
+    if is_list:
+        yield Claim(subject, R.LOOKUP, None, Marker(R.LOOKUP, "list"), None)
+    if infer_history(subject.table, subject.types) is not None:
+        base = _find_base(subject, R.HISTORY, subjects)
+        yield Claim(subject, R.HISTORY, None, Marker(R.HISTORY, "history"), base)
+    if len(copies) > 0 and original is None:
+        yield _claim(subject, _clearest(copies), None)
+
+
+def _claim(subject: Subject, part: Part, base: Subject | None) -> Claim:
+    return Claim(subject, part.marker.role, part.word, part.marker, base)
+
+
+def _clearest(parts: Sequence[Part]) -> Part:
+    return next((p for p in parts if p.marker.clear), parts[0])
+
+
+def _copy_kinds(name: TableName) -> frozenset[str]:
+    return name.kinds & {p.kind for p in name.parts if p.marker.role == R.COPY}
+
+
+def _find_original(subject: Subject, subjects: Sequence[Subject]) -> Subject | None:
+    """Return the table with the same name but for the words that mark a copy or a layer."""
+    mine = subject.name
+    found = [
+        s
+        for s in subjects
+        if s is not subject
+        and s.name.core == mine.core
+        and mine.kinds >= s.name.kinds
+        and _copy_kinds(mine) >= mine.kinds - s.name.kinds
+        and (s.name.kinds != mine.kinds or s.name.layer < mine.layer)
+    ]
+    return _closest(subject, found, nearest=True)
+
+
+def _find_things(subject: Subject, subjects: Sequence[Subject]) -> Subject | None:
+    """Return the table that holds the things themselves, like `cust` for `cust_lkp`."""
+    plain = (s for s in subjects if s.name.core == subject.name.core and len(s.name.kinds) == 0)
+    return next(plain, None)
+
+
+def _find_base(subject: Subject, role: TableRole, subjects: Sequence[Subject]) -> Subject | None:
+    """Return the table of the thing that `subject` is about, the one with the longest name."""
+    mine = subject.name
+    said = {p.kind for p in mine.parts if p.marker.role == role}
+    rest = mine.kinds - _copy_kinds(mine) - said
+    found: list[Subject] = []
+    for other in subjects:
+        name = other.name
+        kinds = name.kinds - _copy_kinds(name)
+        if name.core == mine.core:
+            # Without a word for the role, only a table without versions can be the base.
+            told_apart = len(said) > 0 or (
+                name.kinds == mine.kinds and name.layer <= mine.layer and not _is_versioned(other)
+            )
+            if other is not subject and kinds <= rest and told_apart:
+                found.append(other)
+        elif len(kinds) == 0 and len(name.core) < len(mine.core) and role != R.BRIDGE:
+            ends = mine.core[: len(name.core)], mine.core[-len(name.core) :]
+            if name.core in ends and subject.identifies(name):
+                found.append(other)
+    return _closest(subject, found, nearest=False)
+
+
+def _is_versioned(subject: Subject) -> bool:
+    found = infer_history(subject.table, subject.types)
+    return found is not None and not found.rejected
+
+
+def _closest(subject: Subject, found: Sequence[Subject], *, nearest: bool) -> Subject | None:
+    """Return the table with the longest name, preferably from the same source."""
+    table, name = subject.table, subject.name
+    # `acct_bkp_2024` copies `acct_bkp`, but the history of both is that of `acct`.
+    most_copied = 1 if nearest else -1
+
+    def closeness(other: Subject) -> tuple[int, int, bool, int, bool, int, bool, bool]:
+        return (
+            len(other.name.core),
+            len(other.name.kinds - _copy_kinds(other.name)),
+            other.name.core == name.core[-len(other.name.core) :],
+            len(_copy_kinds(other.name)) * most_copied,
+            other.name.layer == name.layer,
+            -other.name.layer,
+            other.table.source_name == table.source_name,
+            other.table.schema == table.schema,
+        )
+
+    return max(found, key=closeness) if len(found) > 0 else None
+
+
+def _without_cycles(kinds: Mapping[str, TableKind]) -> dict[str, TableKind]:
+    """Return the kinds without the inferred bases that make a table derive from itself.
+
+    Names alone never form a cycle, but a base from the meta can close one.
+
+    Raises:
+        ManifestError: If the meta alone forms a cycle.
+    """
+    found = dict(kinds)
+    for uid in kinds:
+        chain = [uid]
+        while (base := found[chain[-1]].base) is not None and base not in chain:
+            chain.append(base)
+        if base is None:
+            continue
+        loop = chain[chain.index(base) :]
+        guessed = [u for u in loop if not found[u].is_given]
+        if len(guessed) == 0:
+            msg = f"meta.dataset_gen.base forms a cycle: {sorted(loop)}"
+            raise ManifestError(msg)
+        kind = found[guessed[0]]
+        last = kind.decisions[-1]
+        why = "the base that the meta gives to another table would form a cycle"
+        lost = Decision(last.table, None, f"not {last.conclusion}", (why,), rejected=True)
+        kept = Decision(last.table, None, kind.role, last.evidence)
+        found[guessed[0]] = replace(kind, base=None, decisions=(*kind.decisions[:-1], lost, kept))
+    return found

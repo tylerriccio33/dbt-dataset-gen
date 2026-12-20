@@ -4,7 +4,8 @@ import pytest
 
 from dbt_dataset_gen import Decision, GenerationReport
 from dbt_dataset_gen.decisions import DecisionLog
-from dbt_dataset_gen.manifest import ColumnMeta, ColumnSpec, SourceTable
+from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
+from dbt_dataset_gen.meta import ColumnMeta
 from dbt_dataset_gen.planner import plan
 from tests.helpers import Data, check, column, relationship, unique_set
 

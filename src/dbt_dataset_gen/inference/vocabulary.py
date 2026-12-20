@@ -120,6 +120,7 @@ def _meaning(word: str, before: str = "", after: str = "", *, last: bool = False
 
 _DATED = "date datetime timestamp time by user"
 _MONEY = "amount balance count total"
+_LOAN = "officer type status rate id account payment transaction number code mstr hist dly"
 _CURR = (
     _meaning("currency", "code iso symbol abbr name id key", last=True),
     _meaning("current"),
@@ -154,7 +155,7 @@ AMBIGUOUS: dict[str, tuple[Meaning, ...]] = {
             last=True,
         ),
     ),
-    "ln": (_meaning("line", after="address"), _meaning("loan", f"{_MONEY} officer type rate id")),
+    "ln": (_meaning("line", after="address"), _meaning("loan", f"{_MONEY} {_LOAN}")),
     "mat": (_meaning("maturity", f"{_DATED} amount value year month"),),
     "mid": (_meaning("middle", "name initial"),),
     "mod": (_meaning("modified", _DATED),),

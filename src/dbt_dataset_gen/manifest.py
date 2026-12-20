@@ -3,15 +3,15 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import cast
 
 from dbt_dataset_gen.errors import DatasetGenWarning, ManifestError, UnsupportedTestWarning
+from dbt_dataset_gen.jsonread import Json, as_list, as_obj, as_str, get_str
+from dbt_dataset_gen.meta import ColumnMeta, TableMeta, column_meta, table_meta
 
 SUPPORTED_SCHEMA = "https://schemas.getdbt.com/dbt/manifest/v12.json"
 SUPPORTED_TESTS = frozenset({"not_null", "unique", "accepted_values", "relationships"})
 _SOURCE_CALL = re.compile(r"""source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""")
 
-type Json = dict[str, object]
 type SourceIndex = Mapping[tuple[str, str], str]
 
 
@@ -22,26 +22,6 @@ class Relationship:
     to: str
     field: str
     parent: str | None
-
-
-@dataclass(frozen=True)
-class ColumnMeta:
-    """Options from a column's `meta.dataset_gen`."""
-
-    fakeit: str | None = None
-    null_rate: float | None = None
-    min: float | None = None
-    max: float | None = None
-
-    @property
-    def generator(self) -> tuple[str | None, float | None, float | None]:
-        """The options that choose the values."""
-        return self.fakeit, self.min, self.max
-
-    @property
-    def is_tuned(self) -> bool:
-        """Whether any option chooses the values."""
-        return any(option is not None for option in self.generator)
 
 
 @dataclass(frozen=True)
@@ -71,6 +51,7 @@ class SourceTable:
     columns: tuple[ColumnSpec, ...]
     unique_sets: tuple[tuple[str, ...], ...] = ()
     checks: tuple[str, ...] = ()
+    meta: TableMeta = field(default_factory=TableMeta)
 
     @property
     def key(self) -> str:
@@ -97,8 +78,8 @@ def load_manifest(
     except (OSError, ValueError) as exc:
         msg = f"cannot read manifest {path}: {exc}"
         raise ManifestError(msg) from exc
-    manifest = _obj(raw, "manifest")
-    version = _obj(manifest.get("metadata", {}), "metadata").get("dbt_schema_version")
+    manifest = as_obj(raw, "manifest")
+    version = as_obj(manifest.get("metadata", {}), "metadata").get("dbt_schema_version")
     if version != SUPPORTED_SCHEMA:
         msg = f"unsupported manifest schema {version!r}; expected {SUPPORTED_SCHEMA} (dbt 1.8+)"
         raise ManifestError(msg)
@@ -116,19 +97,21 @@ def parse_manifest(
     Raises:
         ManifestError: If the manifest has the wrong shape or no source matches.
     """
-    sources = {k: _obj(v, k) for k, v in _obj(manifest.get("sources"), "sources").items()}
-    index = {(_str(s, "source_name"), _str(s, "name")): uid for uid, s in sources.items()}
+    sources = {k: as_obj(v, k) for k, v in as_obj(manifest.get("sources"), "sources").items()}
+    index = {(get_str(s, "source_name"), get_str(s, "name")): uid for uid, s in sources.items()}
     prefixes = [_normalize(p) for p in source_paths]
     selected = {
         uid: _Builder(uid, node, index)
         for uid, node in sources.items()
-        if _under(_normalize(_str(node, "original_file_path")), prefixes)
+        if _under(_normalize(get_str(node, "original_file_path")), prefixes)
     }
     if len(selected) == 0:
-        found = sorted({_normalize(_str(s, "original_file_path")) for s in sources.values()})
+        found = sorted({_normalize(get_str(s, "original_file_path")) for s in sources.values()})
         msg = f"no sources found under {list(source_paths)}; source files in manifest: {found}"
         raise ManifestError(msg)
-    nodes = {uid: _obj(raw, uid) for uid, raw in _obj(manifest.get("nodes", {}), "nodes").items()}
+    nodes = {
+        uid: as_obj(raw, uid) for uid, raw in as_obj(manifest.get("nodes", {}), "nodes").items()
+    }
     models = {uid: n for uid, n in nodes.items() if n.get("resource_type") == "model"}
     ctx = _Context(selected, index, sources, _Lineage(models), [])
     for uid, node in nodes.items():
@@ -165,24 +148,24 @@ class _Builder:
         self.columns: dict[str, ColumnSpec] = {}
         self.unique_sets: list[tuple[str, ...]] = []
         self.checks: list[str] = []
-        for key, raw in _obj(node.get("columns", {}), f"{uid}.columns").items():
-            col = _obj(raw, f"{uid}.columns.{key}")
-            name = _str(col, "name")
+        for key, raw in as_obj(node.get("columns", {}), f"{uid}.columns").items():
+            col = as_obj(raw, f"{uid}.columns.{key}")
+            name = get_str(col, "name")
             data_type = col.get("data_type")
             spec = self.column(name)
             self.columns[spec.name] = replace(
                 spec,
                 data_type=None
                 if data_type in {None, ""}
-                else _as_str(data_type, f"{name}.data_type"),
-                meta=_meta(col, f"{uid}.{name}"),
+                else as_str(data_type, f"{name}.data_type"),
+                meta=column_meta(col, f"{uid}.{name}"),
             )
-            for constraint in _list(col.get("constraints", []), f"{name}.constraints"):
-                self.constrain([name], _obj(constraint, f"{name}.constraints"))
-        for constraint in _list(node.get("constraints", []), f"{uid}.constraints"):
-            table_constraint = _obj(constraint, f"{uid}.constraints")
-            columns = _list(table_constraint.get("columns", []), f"{uid}.constraints.columns")
-            self.constrain([_as_str(c, "constraint column") for c in columns], table_constraint)
+            for constraint in as_list(col.get("constraints", []), f"{name}.constraints"):
+                self.constrain([name], as_obj(constraint, f"{name}.constraints"))
+        for constraint in as_list(node.get("constraints", []), f"{uid}.constraints"):
+            table_constraint = as_obj(constraint, f"{uid}.constraints")
+            columns = as_list(table_constraint.get("columns", []), f"{uid}.constraints.columns")
+            self.constrain([as_str(c, "constraint column") for c in columns], table_constraint)
 
     def column(self, name: str) -> ColumnSpec:
         for existing, spec in self.columns.items():
@@ -209,7 +192,7 @@ class _Builder:
     def constrain(self, columns: list[str], constraint: Json) -> None:
         kind = constraint.get("type")
         if kind == "check":
-            expression = _str(constraint, "expression")
+            expression = get_str(constraint, "expression")
             if len(columns) == 1:
                 self.merge(ColumnSpec(columns[0], checks=(expression,)))
             else:
@@ -219,12 +202,12 @@ class _Builder:
             for name in columns:
                 self.merge(ColumnSpec(name, not_null=kind == "primary_key"))
         elif kind == "foreign_key" and len(columns) == 1:
-            to = _str(constraint, "to")
-            to_columns = _list(constraint.get("to_columns", []), "to_columns")
+            to = get_str(constraint, "to")
+            to_columns = as_list(constraint.get("to_columns", []), "to_columns")
             if len(to_columns) != 1:
                 msg = f"{self.uid}: foreign_key needs exactly one to_column"
                 raise ManifestError(msg)
-            target = _as_str(to_columns[0], "to_columns")
+            target = as_str(to_columns[0], "to_columns")
             rel = Relationship(to, target, resolve_to(to, self.index))
             self.merge(ColumnSpec(columns[0], relationship=rel))
         elif kind in {"not_null", "unique", "primary_key"}:
@@ -242,15 +225,18 @@ class _Builder:
         self.unique_sets.append(tuple(self.column(c).name for c in columns))
 
     def build(self) -> SourceTable:
+        source, name = get_str(self.node, "source_name"), get_str(self.node, "name")
+        tables = {f"{s}.{t}" for s, t in self.index}
         return SourceTable(
             unique_id=self.uid,
-            source_name=_str(self.node, "source_name"),
-            name=_str(self.node, "name"),
-            schema=_str(self.node, "schema"),
-            identifier=_str(self.node, "identifier"),
+            source_name=source,
+            name=name,
+            schema=get_str(self.node, "schema"),
+            identifier=get_str(self.node, "identifier"),
             columns=tuple(self.columns.values()),
             unique_sets=tuple(self.unique_sets),
             checks=tuple(self.checks),
+            meta=table_meta(self.node, self.uid, f"{source}.{name}", tables),
         )
 
 
@@ -284,9 +270,9 @@ class _Lineage:
         self.models = models
 
     def _parent(self, uid: str) -> str | None:
-        depends = _obj(self.models[uid].get("depends_on", {}), f"{uid}.depends_on")
-        parents = _list(depends.get("nodes", []), f"{uid}.depends_on.nodes")
-        return _as_str(parents[0], f"{uid}.depends_on") if len(parents) == 1 else None
+        depends = as_obj(self.models[uid].get("depends_on", {}), f"{uid}.depends_on")
+        parents = as_list(depends.get("nodes", []), f"{uid}.depends_on.nodes")
+        return as_str(parents[0], f"{uid}.depends_on") if len(parents) == 1 else None
 
     def root(self, uid: str) -> str | None:
         while uid in self.models:
@@ -298,7 +284,7 @@ class _Lineage:
 
     def trace(self, uid: str, column: str) -> tuple[str, str] | None:
         while uid in self.models:
-            code = _as_str(self.models[uid].get("raw_code", ""), f"{uid}.raw_code")
+            code = as_str(self.models[uid].get("raw_code", ""), f"{uid}.raw_code")
             upstream = upstream_name(code, column)
             parent = self._parent(uid)
             if upstream is None or parent is None:
@@ -333,11 +319,11 @@ class _Test:
 
 def _read_test(uid: str, node: Json, ctx: _Context) -> _Test | None:
     """Return the test, or None if it does not cover a selected source."""
-    depends = _obj(node.get("depends_on", {}), f"{uid}.depends_on")
-    nodes = [_as_str(n, f"{uid}.depends_on") for n in _list(depends.get("nodes", []), uid)]
+    depends = as_obj(node.get("depends_on", {}), f"{uid}.depends_on")
+    nodes = [as_str(n, f"{uid}.depends_on") for n in as_list(depends.get("nodes", []), uid)]
     metadata = node.get("test_metadata")
-    meta: Json = {} if metadata is None else _obj(metadata, f"{uid}.test_metadata")
-    kwargs = _obj(meta.get("kwargs", {}), f"{uid}.kwargs")
+    meta: Json = {} if metadata is None else as_obj(metadata, f"{uid}.test_metadata")
+    kwargs = as_obj(meta.get("kwargs", {}), f"{uid}.kwargs")
     to = kwargs.get("to")
     parent = resolve_to(to, ctx.index) if isinstance(to, str) else None
     owner = _owner(node, nodes, parent)
@@ -368,8 +354,8 @@ def _apply_test(test: _Test, ctx: _Context) -> None:
 
 def _apply_combination(test: _Test, ctx: _Context) -> None:
     where = f"{test.uid}.combination_of_columns"
-    combination = _list(test.kwargs.get("combination_of_columns"), where)
-    traced = [ctx.lineage.trace(test.owner, _as_str(c, where)) for c in combination]
+    combination = as_list(test.kwargs.get("combination_of_columns"), where)
+    traced = [ctx.lineage.trace(test.owner, as_str(c, where)) for c in combination]
     if any(t is None for t in traced):
         msg = f"{test.uid}: cannot trace columns to {test.source}"
         ctx.warnings.append(UnsupportedTestWarning(msg))
@@ -394,7 +380,7 @@ def _apply_column_test(test: _Test, ctx: _Context) -> None:
     if test.name == "relationships":
         spec = ColumnSpec(traced[1], relationship=_relationship(test, ctx))
     elif test.name == "accepted_values":
-        values = _list(test.kwargs.get("values"), f"{test.uid}.values")
+        values = as_list(test.kwargs.get("values"), f"{test.uid}.values")
         spec = ColumnSpec(traced[1], accepted_values=tuple(values))
     else:
         spec = ColumnSpec(traced[1], not_null=test.name == "not_null", unique=test.name == "unique")
@@ -403,7 +389,7 @@ def _apply_column_test(test: _Test, ctx: _Context) -> None:
 
 def _relationship(test: _Test, ctx: _Context) -> Relationship:
     """Return the test's relationship, with a model's field traced back to a source column."""
-    to, field = _str(test.kwargs, "to"), _str(test.kwargs, "field")
+    to, field = get_str(test.kwargs, "to"), get_str(test.kwargs, "field")
     if test.parent is not None:
         return Relationship(to, field, test.parent)
     models = [n for n in test.nodes if n in ctx.lineage.models and n != test.owner]
@@ -414,7 +400,9 @@ def _relationship(test: _Test, ctx: _Context) -> Relationship:
         return Relationship(to, field, None)
     source = ctx.sources[traced[0]]
     return Relationship(
-        f"source('{_str(source, 'source_name')}', '{_str(source, 'name')}')", traced[1], traced[0]
+        f"source('{get_str(source, 'source_name')}', '{get_str(source, 'name')}')",
+        traced[1],
+        traced[0],
     )
 
 
@@ -429,66 +417,3 @@ def _owner(node: Json, nodes: list[str], parent: str | None) -> str | None:
     if len(candidates) == 1:
         return candidates[0]
     return parent if candidates == [] and parent in sources else None
-
-
-def _meta(col: Json, where: str) -> ColumnMeta:
-    merged = {**_obj(col.get("meta", {}), where), **_config_meta(col, where)}
-    raw = merged.get("dataset_gen")
-    if raw is None:
-        return ColumnMeta()
-    options = _obj(raw, f"{where}.meta.dataset_gen")
-    unknown = set(options) - {"fakeit", "null_rate", "min", "max"}
-    if len(unknown) > 0:
-        msg = f"{where}: unknown dataset_gen options {sorted(unknown)}"
-        raise ManifestError(msg)
-    fakeit = options.get("fakeit")
-    null_rate = _number(options.get("null_rate"), f"{where}.null_rate")
-    if null_rate is not None and not 0 <= null_rate <= 1:
-        msg = f"{where}: null_rate must be between 0 and 1"
-        raise ManifestError(msg)
-    return ColumnMeta(
-        fakeit=_as_str(fakeit, f"{where}.fakeit") if fakeit is not None else None,
-        null_rate=null_rate,
-        min=_number(options.get("min"), f"{where}.min"),
-        max=_number(options.get("max"), f"{where}.max"),
-    )
-
-
-def _config_meta(col: Json, where: str) -> Json:
-    config = col.get("config")
-    meta = None if config is None else _obj(config, f"{where}.config").get("meta")
-    return {} if meta is None else _obj(meta, f"{where}.config.meta")
-
-
-def _number(value: object, where: str) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        msg = f"{where} must be a number"
-        raise ManifestError(msg)
-    return float(value)
-
-
-def _obj(value: object, where: str) -> Json:
-    if not isinstance(value, dict):
-        msg = f"manifest: expected an object at {where}"
-        raise ManifestError(msg)
-    return {str(k): v for k, v in cast("dict[object, object]", value).items()}
-
-
-def _list(value: object, where: str) -> list[object]:
-    if not isinstance(value, list):
-        msg = f"manifest: expected a list at {where}"
-        raise ManifestError(msg)
-    return list(cast("list[object]", value))
-
-
-def _as_str(value: object, where: str) -> str:
-    if not isinstance(value, str):
-        msg = f"manifest: expected a string at {where}"
-        raise ManifestError(msg)
-    return value
-
-
-def _str(node: Json, key: str) -> str:
-    return _as_str(node.get(key), key)
