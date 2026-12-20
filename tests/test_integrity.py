@@ -275,16 +275,28 @@ def test_scd_repeats_ids_of_the_dimension(
     assert data.overlap("account_history", "accounts", "account_id") == 1
 
 
-def test_scd_alone_repeats_its_ids(data: Data) -> None:
+def test_history_alone_makes_its_ids(data: Data) -> None:
     """Without another table, a third as many ids cover the rows."""
     dates = [column("effective_date", "date"), column("end_date", "date")]
     report = data.run(
         {"history": [column("account_id", "integer"), column("tax_id", "varchar"), *dates]}, 300
     )
-    assert 70 < data.distinct("history", "account_id") <= 100
-    assert 70 < data.distinct("history", "tax_id") <= 100
-    assert report.generators["s.history.account_id"] == "repeating sequence"
-    assert report.generators["s.history.tax_id"] == "repeating fakeit_person_ssn"
+    assert data.distinct("history", "account_id") == 100
+    assert data.distinct("history", "tax_id") == 100
+    assert report.generators["s.history.account_id"] == "history"
+
+
+def test_periodic_alone_repeats_its_ids(data: Data) -> None:
+    """Rows of a thing on dates repeat its ids, and ids of text come from their generator."""
+    dates = [column("balance_date", "date")]
+    tables = {
+        "acct_bal_dly": [column("account_id", "integer"), column("tax_id", "varchar"), *dates]
+    }
+    report = data.run(tables, 300)
+    assert 70 < data.distinct("acct_bal_dly", "account_id") <= 100
+    assert 70 < data.distinct("acct_bal_dly", "tax_id") <= 100
+    assert report.generators["s.acct_bal_dly.account_id"] == "repeating sequence"
+    assert report.generators["s.acct_bal_dly.tax_id"] == "repeating fakeit_person_ssn"
 
 
 @pytest.mark.parametrize(
@@ -305,7 +317,7 @@ def test_tables_that_are_not_scds(data: Data, dates: list[tuple[str, str]]) -> N
 
 
 def test_scd_with_explicit_key(data: Data) -> None:
-    """A unique test beats the detection, and the composite key numbers the dates."""
+    """A unique test keeps a table without things as it is, and a history keeps its key."""
     dates = [
         column("start_date", "date"),
         column("effective_date", "date"),
@@ -320,11 +332,11 @@ def test_scd_with_explicit_key(data: Data) -> None:
         constraints={"b_history": [unique_set("account_id", "effective_date")]},
     )
     assert data.has_unique_ids("a_history", "version_id", 300)
-    assert report.generators["s.b_history.effective_date"] == "sequence per (account_id)"
+    assert report.generators["s.b_history.effective_date"] == "history"
     assert data.distinct("b_history", "account_id") <= 100
     ordered = "SELECT count(*) FROM raw.b_history WHERE end_date < effective_date"
     assert data.number(ordered) == 0
-    assert data.number("SELECT count(end_date) FROM raw.b_history") > 200
+    assert data.number("SELECT count(end_date) FROM raw.b_history") == 200
 
 
 def test_numbered_date_leaves_the_columns_it_counts_within(data: Data) -> None:

@@ -9,6 +9,7 @@ import pytest
 from dbt_dataset_gen import CheckConstraintWarning, DatasetGenError
 from dbt_dataset_gen.inference.markers import TableRole
 from dbt_dataset_gen.scope import Scope
+from dbt_dataset_gen.shapes import copies
 from dbt_dataset_gen.shapes.registry import SHAPES, Shape
 from dbt_dataset_gen.shapes.spine import NoShape, Spine, SpineColumn
 from dbt_dataset_gen.sql import ident, qualified
@@ -72,57 +73,6 @@ def base_rows(scope: Scope) -> int:
     return scope.catalog.counts[base_of(scope)[0]]
 
 
-def copy_rows(scope: Scope) -> Spine | NoShape:
-    """Return every row of the base, as PR 3 wants."""
-    uid, source = base_of(scope)
-    if scope.rows > base_rows(scope):
-        return NoShape(f"its base has only {base_rows(scope)} rows")
-    columns = copied(scope)
-    names = "".join(f", {ident(n)}" for n in columns)
-    return Spine(
-        label="copy",
-        query=f"SELECT row_number() OVER (ORDER BY rowid) AS __pos{names} FROM {source}",  # ruff: ignore[suspicious-sql-string-construction]
-        columns=tuple(columns.values()),
-        grain=frozenset({"acct_id"}),
-        keys=tuple(frozenset({n}) for n in columns if scope.is_distinct((uid, n))),
-        reads=frozenset({uid}),
-    )
-
-
-def versions(scope: Scope) -> Spine | NoShape:
-    """Return up to three versions per id, of which the latest equals the base, as PR 3 wants."""
-    uid, source = base_of(scope)
-    columns = copied(scope)
-    values = "".join(
-        f", CASE WHEN v = n THEN b.{ident(c)} ELSE o.{ident(c)} END AS {ident(c)}"
-        for c in columns
-        if c != "acct_id"
-    )
-    numbered = f"(SELECT *, row_number() OVER (ORDER BY rowid) AS k FROM {source})"  # ruff: ignore[suspicious-sql-string-construction]
-    size = f"(SELECT count(*) FROM {source})"  # ruff: ignore[suspicious-sql-string-construction]
-    query = f"""
-        SELECT row_number() OVER (ORDER BY v = n DESC, b.k, v) AS __pos, b.acct_id,
-            DATE '2020-01-01' + CAST(30 * v AS INTEGER) AS eff_dt,
-            CASE WHEN v < n THEN DATE '2020-01-01' + CAST(30 * (v + 1) AS INTEGER) END AS end_dt
-            {values}
-        FROM (SELECT *, 1 + k % 3 AS n FROM {numbered}) AS b, range(1, 4) AS r(v)
-        LEFT JOIN {numbered} AS o ON o.k = 1 + (b.k * 7 + v) % {size}
-        WHERE v <= n
-    """  # ruff: ignore[suspicious-sql-string-construction]
-    dates = [
-        SpineColumn("eff_dt", scope.types["eff_dt"], "starts a version"),
-        SpineColumn("end_dt", scope.types["end_dt"], "ends a version", nullable=True),
-    ]
-    return Spine(
-        label="versions",
-        query=query,
-        columns=(*columns.values(), *dates),
-        grain=frozenset({"acct_id", "eff_dt"}),
-        keys=(frozenset({"acct_id", "eff_dt"}),),
-        reads=frozenset({uid}),
-    )
-
-
 def by_day(scope: Scope) -> Spine:
     """Return a row for each thing and day, as PR 4 wants."""
     uid, source = base_of(scope)
@@ -175,62 +125,6 @@ def unlike_base(data: Data, table: str, names: str) -> float:
 
 
 ALL = "acct_id, sts_cd, bal_amt, open_dt, close_dt"
-
-
-@pytest.mark.parametrize(("rows", "expected"), [(100, 100), (1, 1), (0, 0)])
-def test_copy_of_every_row(data: Data, shapes: Shapes, rows: int, expected: int) -> None:
-    """A copy equals its base, and its own columns get usual values."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
-    copy = [*ACCT, column("etl_ts", "timestamp"), column("note", "varchar")]
-    report = data.run({"acct_bkp": copy, "acct": ACCT}, rows=rows)
-    assert report.tables == {"s.acct": rows, "s.acct_bkp": expected}
-    assert unlike_base(data, "acct_bkp", ALL) == 0
-    if rows > 0:
-        assert data.has_unique_ids("acct_bkp", "acct_id", expected)
-        assert report.generators["s.acct_bkp.acct_id"] == "copy"
-
-
-def test_rows_other_than_those_of_the_base(data: Data, shapes: Shapes) -> None:
-    """Fewer rows are the first ones, and more rows than the shape has drop it."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
-    tables = {"acct": ACCT, "acct_bkp": ACCT}
-    report = data.run(tables, counts={"acct_bkp": 30})
-    assert report.tables["s.acct_bkp"] == 30
-    assert unlike_base(data, "acct_bkp", ALL) == 0
-    report = data.run(tables, counts={"acct_bkp": 130})
-    assert report.tables["s.acct_bkp"] == 130
-    lines = [str(d) for d in report.decisions if d.rejected]
-    assert "s.acct_bkp: rows do not have the shape of a copy (its base has only 100 rows)" in lines
-
-
-def test_base_that_loses_rows(data: Data, shapes: Shapes) -> None:
-    """A copy shrinks with its base, without a warning of its own."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
-    strict = [*ACCT, column("x", "integer", constraints=(check("x IS NOT NULL AND x % 50 = 7"),))]
-    with pytest.warns(CheckConstraintWarning) as caught:
-        report = data.run({"acct": strict, "acct_bkp": ACCT})
-    assert 0 < report.tables["s.acct"] < 100
-    assert report.tables["s.acct_bkp"] == report.tables["s.acct"]
-    assert len([w for w in caught if "acct_bkp" in str(w.message)]) == 0
-
-
-def test_versions_end_in_the_base(data: Data, shapes: Shapes) -> None:
-    """The latest version of an id equals the base, and its ranges do not overlap."""
-    shapes.use(TableRole.HISTORY, lambda s: 2 * base_rows(s), versions)
-    hist = [*ACCT, column("eff_dt", "date"), column("end_dt", "date"), column("note", "varchar")]
-    report = data.run(
-        {"acct": ACCT, "acct_hist": hist},
-        constraints={"acct_hist": [unique_set("acct_id", "eff_dt")]},
-    )
-    assert report.tables["s.acct_hist"] > 150
-    latest = f"(SELECT {ALL} FROM raw.acct_hist WHERE end_dt IS NULL)"  # ruff: ignore[suspicious-sql-string-construction]
-    assert data.number(f"SELECT count(*) FROM (FROM {latest} EXCEPT FROM raw.acct)") == 0  # ruff: ignore[suspicious-sql-string-construction]
-    assert data.number(f"SELECT count(*) FROM (FROM raw.acct EXCEPT FROM {latest})") == 0  # ruff: ignore[suspicious-sql-string-construction]
-    overlapping = (
-        "SELECT count(*) FROM raw.acct_hist AS a JOIN raw.acct_hist AS b ON a.acct_id = b.acct_id "
-        "AND a.eff_dt < b.eff_dt AND (a.end_dt IS NULL OR a.end_dt > b.eff_dt)"
-    )
-    assert data.number(overlapping) == 0
 
 
 def test_thing_by_day(data: Data, shapes: Shapes) -> None:
@@ -300,9 +194,8 @@ CHANGES: list[tuple[str, Spec, str]] = [
 
 
 @pytest.mark.parametrize(("name", "spec", "reason"), CHANGES)
-def test_dropped_column(data: Data, shapes: Shapes, name: str, spec: Spec, reason: str) -> None:
+def test_dropped_column(data: Data, name: str, spec: Spec, reason: str) -> None:
     """Metadata that the copied values might break drops that column only."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     report = data.run(
         {
             "acct": ACCT,
@@ -317,9 +210,8 @@ def test_dropped_column(data: Data, shapes: Shapes, name: str, spec: Spec, reaso
     assert report.generators[f"s.acct_bkp.{name}"] != "copy"
 
 
-def test_types_without_a_size(data: Data, shapes: Shapes) -> None:
+def test_types_without_a_size(data: Data) -> None:
     """Real and double differ in more than the size, so a copy does not take the values."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     tables = {
         "acct": [ACCT[0], column("x", "real"), column("y", "real")],
         "acct_bkp": [ACCT[0], column("x", "double"), column("y", "real")],
@@ -329,18 +221,16 @@ def test_types_without_a_size(data: Data, shapes: Shapes) -> None:
     assert report.generators["s.acct_bkp.y"] == "copy"
 
 
-def test_column_that_children_need(data: Data, shapes: Shapes) -> None:
+def test_column_that_children_need(data: Data) -> None:
     """A unique child needs more values than a copied column may have."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     pick = column("pick", "varchar", tests=("unique", relationship("acct_bkp", "word")))
     words = [*ACCT, column("word", "varchar")]
     report = data.run({"acct": words, "acct_bkp": words, "t": [pick]}, counts={"t": 20})
     assert any("another table needs its values" in str(d) for d in report.decisions)
 
 
-def test_metadata_that_the_base_shares(data: Data, shapes: Shapes) -> None:
+def test_metadata_that_the_base_shares(data: Data) -> None:
     """The same tests on the base and on the copy keep the column in the copy."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     word = relationship("words", "word")
 
     def columns(*accepted: object) -> list[Spec]:
@@ -380,11 +270,8 @@ def test_metadata_that_the_base_shares(data: Data, shapes: Shapes) -> None:
         ),
     ],
 )
-def test_dropped_shape(
-    data: Data, shapes: Shapes, spec: Spec, extra: list[dict[str, object]], reason: str
-) -> None:
+def test_dropped_shape(data: Data, spec: Spec, extra: list[dict[str, object]], reason: str) -> None:
     """Without the columns of its grain, a table gets its usual rows."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     numbers = [column(n, "integer", tests=("not_null",)) for n in ("no", "line")]
     tables = {"acct": [*ACCT, *numbers], "acct_bkp": [spec, *numbers]}
     report = data.run(tables, constraints={"acct_bkp": [*extra]})
@@ -393,9 +280,8 @@ def test_dropped_shape(
     assert report.tables["s.acct_bkp"] == 100
 
 
-def test_unique_set_with_a_free_column(data: Data, shapes: Shapes) -> None:
+def test_unique_set_with_a_free_column(data: Data) -> None:
     """A column outside the spine makes a unique set hold."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     report = data.run(
         {"acct": ACCT, "acct_bkp": [*ACCT, column("load_no", "integer")]},
         constraints={"acct_bkp": [unique_set("sts_cd", "load_no")]},
@@ -404,9 +290,8 @@ def test_unique_set_with_a_free_column(data: Data, shapes: Shapes) -> None:
     assert report.generators["s.acct_bkp.bal_amt"] == "copy"
 
 
-def test_checks_that_copies_pass(data: Data, shapes: Shapes) -> None:
+def test_checks_that_copies_pass(data: Data) -> None:
     """A column stays in the spine if its check cannot fail."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     tables = {"acct": ACCT, "acct_bkp": ACCT, "x_lkp": [column("x_cd", "integer")]}
     many = {"x_lkp": 30}
     checks: dict[str, list[Mapping[str, object]]] = {
@@ -424,17 +309,15 @@ def test_checks_that_copies_pass(data: Data, shapes: Shapes) -> None:
         assert report.tables["s.acct_bkp"] == 100
 
 
-def test_table_that_comes_too_late(data: Data, shapes: Shapes) -> None:
+def test_table_that_comes_too_late(data: Data) -> None:
     """A base that references its copy comes too late, so the copy gets usual rows."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     base = [column("acct_id", "integer", tests=(relationship("acct_bkp", "acct_id"),)), *ACCT[1:]]
     report = data.run({"acct": base, "acct_bkp": ACCT})
     assert any("s.acct cannot be written first" in str(d) for d in report.decisions)
 
 
-def test_checks_choose_between_candidates(data: Data, shapes: Shapes) -> None:
+def test_checks_choose_between_candidates(data: Data) -> None:
     """Retries fill each row of the spine, and rows that never pass are lost with a warning."""
-    shapes.use(TableRole.COPY, base_rows, copy_rows)
     tables = {"acct": ACCT, "acct_bkp": [*ACCT, column("n", "integer")]}
     half = [check("n % 2 = 0")]
     report = data.run(tables, constraints={"acct_bkp": [*half]})
@@ -450,19 +333,19 @@ def test_bugs_in_a_shape_are_reported(data: Data, shapes: Shapes) -> None:
     tables = {"acct": ACCT, "acct_bkp": ACCT}
 
     def false_key(scope: Scope) -> Spine | NoShape:
-        found = copy_rows(scope)
+        found = copies.spine(scope)
         assert isinstance(found, Spine)
         return replace(found, keys=(frozenset({"sts_cd", "open_dt"}),))
 
     def gaps(scope: Scope) -> Spine | NoShape:
-        found = copy_rows(scope)
+        found = copies.spine(scope)
         assert isinstance(found, Spine)
         return replace(found, query=f"SELECT * REPLACE (2 * __pos AS __pos) FROM ({found.query})")  # ruff: ignore[suspicious-sql-string-construction]
 
-    shapes.use(TableRole.COPY, base_rows, false_key)
+    shapes.use(TableRole.COPY, copies.rows, false_key)
     with pytest.raises(DatasetGenError, match="per row"):
         _ = data.run(tables)
-    shapes.use(TableRole.COPY, base_rows, gaps)
+    shapes.use(TableRole.COPY, copies.rows, gaps)
     with pytest.raises(DatasetGenError, match="have no order"):
         _ = data.run(tables)
 

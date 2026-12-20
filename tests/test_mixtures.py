@@ -16,10 +16,14 @@ from tests.test_lookups import accepts
 
 THINGS = ("acct", "cust", "txn", "acct_typ", "Product_Type", "prod", "txn_sts", "code", "region")
 AFFIXES = ("{}", "{}_hist", "{}_lkp", "ref_{}", "{}_dly", "stg_{}", "{}_bkp", "cust_{}_xref",
-           "{}_dtl", "{}_smry", "LKP_{}", "fact_{}", "{}_summary", "{}s")  # fmt: skip
+           "{}_dtl", "{}_smry", "LKP_{}", "fact_{}", "{}_summary", "{}s", "{}_vw", "{}_scd",
+           "{}_audit", "{}_hist_vw", "STG_{}_HIST", "{}_bkp_2024")  # fmt: skip
 NAMES = ("{}_id", "{}_cd", "{}_code", "{}_desc", "{}_nm", "{}_key", "{}", "id", "cd", "desc",
          "code_type", "code", "eff_dt", "end_dt", "curr_ind", "bal_amt", "line_no", "load_ts",
-         "{}_DESC", "acct_typ_cd", "acct_typ_desc", "name")  # fmt: skip
+         "{}_DESC", "acct_typ_cd", "acct_typ_desc", "name", "valid_from", "valid_to",
+         "version_nbr", "ver_no", "seq", "{}_hist_id", "{}_sk", "dbt_scd_id", "dbt_valid_from",
+         "dbt_valid_to", "dbt_updated_at", "current_flag", "is_current", "load_dt", "created_at",
+         "open_dt", "EFF_DT", "END_TS", "audit_ts")  # fmt: skip
 TYPES = ("integer", "varchar", "varchar(1)", "varchar(3)", "char(4)", "decimal(4,1)", "tinyint",
          "date", "timestamp", "boolean", "bigint", None)  # fmt: skip
 COUNTS = (0, 1, 3, 12)
