@@ -5,6 +5,7 @@ from pathlib import Path
 
 import duckdb
 
+from dbt_dataset_gen.decisions import Decision, DecisionLog
 from dbt_dataset_gen.errors import (
     CheckConstraintWarning,
     DatasetGenError,
@@ -37,11 +38,12 @@ CHECK_RETRIES = 5
 
 @dataclass(frozen=True)
 class GenerationReport:
-    """Row counts per table, the generator chosen per column, and all warnings."""
+    """Row counts per table, the generator per column, all warnings, and what the names decided."""
 
     tables: dict[str, int] = field(default_factory=dict)
     generators: dict[str, str] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    decisions: tuple[Decision, ...] = ()
 
 
 def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
@@ -72,8 +74,8 @@ def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
             connection must allow unsigned extensions itself.
 
     Returns:
-        Row counts, the generator chosen per column, and the warnings also issued through
-        `warnings.warn`.
+        Row counts, the generator chosen per column, the warnings and the decisions. Warnings
+        also go to `warnings.warn`, and decisions to `logging`.
 
     Raises:
         DatasetGenError: If the manifest, the constraints or DuckDB prevent generation.
@@ -84,7 +86,8 @@ def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
         else Path(manifest_path)
     )
     tables, found = load_manifest(path, source_paths)
-    plans, planned = plan(tables, rows, rows_per_table, null_rate)
+    log = DecisionLog()
+    plans, planned = plan(tables, rows, rows_per_table, null_rate, log)
     collected = [*found, *planned]
     owned = not isinstance(target, duckdb.DuckDBPyConnection)
     # Local or mirrored fakeit builds fail community signature checks; the user opted in.
@@ -105,7 +108,7 @@ def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
     for warning in collected:
         warnings.warn(warning, stacklevel=2)
     generators = {f"{p.table.key}.{c.name}": c.generator for p in plans for c in p.columns}
-    return GenerationReport(counts, generators, tuple(str(w) for w in collected))
+    return GenerationReport(counts, generators, tuple(str(w) for w in collected), log.decisions)
 
 
 def _generate_tables(

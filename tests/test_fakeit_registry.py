@@ -3,7 +3,8 @@ import pytest
 
 from dbt_dataset_gen.errors import DatasetGenError
 from dbt_dataset_gen.fakeit import REGISTRY, load_fakeit
-from dbt_dataset_gen.semantics import FAKE_DATE, META_ONLY, RULES
+from dbt_dataset_gen.generators import FAKE_DATE, META_ONLY
+from dbt_dataset_gen.rules import RULES
 
 
 def test_registry_matches_extension(conn: duckdb.DuckDBPyConnection) -> None:

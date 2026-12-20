@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import pytest
@@ -50,3 +51,25 @@ def test_bad_rows_for(value: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         _ = main(["generate", "--rows-for", value])
     assert "source.table=N" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_verbose(
+    level: int,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    fakeit_installed: None,
+) -> None:
+    """`-v` prints the conclusions to stderr, and `-vv` the rejected guesses too."""
+    del fakeit_installed
+    columns = [column("acct_id", "integer"), column("eff_dt", "date"), column("vip_ind", "char(1)")]
+    manifest = str(write_manifest(tmp_path, {"acct": columns}))
+    target = str(tmp_path / "x.duckdb")
+    for _ in range(2):
+        assert main(["generate", *["-v"] * level, "--manifest", manifest, "--target", target]) == 0
+        output = capsys.readouterr()
+        # A handler that outlives its run would print every line twice in the second one.
+        assert output.err.count("s.acct.vip_ind: a flag (its name asks yes or no)\n") == (level > 0)
+        assert output.err.count("s.acct: not a history (") == (level > 1)
+        assert "not a history" not in output.out
+    assert logging.getLogger("dbt_dataset_gen").level == logging.NOTSET

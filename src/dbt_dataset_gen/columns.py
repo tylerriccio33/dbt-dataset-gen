@@ -1,14 +1,16 @@
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 
+from dbt_dataset_gen.decisions import Decision
+from dbt_dataset_gen.generators import Generator
+from dbt_dataset_gen.inference.words import is_id
 from dbt_dataset_gen.manifest import ColumnSpec
 from dbt_dataset_gen.semantics import (
     CODE_COUNT,
-    Generator,
     choose,
     code_generator,
+    fallback,
     id_generator,
-    is_id,
     name_codes,
 )
 from dbt_dataset_gen.sequences import (
@@ -74,6 +76,7 @@ class Role(Enum):
     REPEATING = auto()
     FOREIGN = auto()
     CODE = auto()
+    FLAG = auto()
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,15 @@ class Peer:
 
     label: str
     values: str
+
+
+@dataclass(frozen=True)
+class Flag:
+    """SQL for the values of a flag, and for the `usual` two if all the others are NULL."""
+
+    label: str
+    values: tuple[str, ...]
+    usual: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -97,12 +109,16 @@ class Draft:
     index: int
     length: int
     role: Role
+    not_null: bool
+    null_rate: float
     accepted: tuple[str, ...] | None
     fk: ForeignKey | None
     fk_pool: str
     partition: tuple[str, ...]
     peer: Peer | None
+    flag: Flag | None
     is_checked: bool
+    decisions: tuple[Decision, ...]
 
     @property
     def pool(self) -> str:
@@ -125,21 +141,18 @@ class Values:
     unique_sql: str | None = None
 
 
-def plan_column(draft: Draft, null_rate: float) -> ColumnPlan:
+def plan_column(draft: Draft) -> ColumnPlan:
     """Return the SQL that meets the requirements in `draft`."""
-    spec = draft.spec
     values = _values(draft)
     expr = values.expr
-    not_null = spec.not_null or spec.primary_key or is_id(spec.name)
-    rate = null_rate if spec.meta.null_rate is None else spec.meta.null_rate
-    if not not_null and rate > 0:
-        expr = f"CASE WHEN random() < {rate!r} THEN NULL ELSE {expr} END"
+    if draft.null_rate > 0:
+        expr = f"CASE WHEN random() < {draft.null_rate!r} THEN NULL ELSE {expr} END"
     return ColumnPlan(
-        name=spec.name,
+        name=draft.spec.name,
         sql_type=draft.sql_type,
         generator=values.label,
         expr=expr,
-        not_null=not_null,
+        not_null=draft.not_null,
         unique=draft.is_unique,
         fk=draft.fk,
         accepted=draft.accepted,
@@ -163,6 +176,8 @@ def _values(draft: Draft) -> Values:
         chosen = _repeating_ids(draft)
     elif draft.role == Role.CODE:
         chosen = _codes(draft)
+    elif draft.flag is not None:
+        chosen = _flags(draft, draft.flag)
     else:
         chosen = _plain_values(draft)
     if len(draft.partition) > 0:
@@ -202,14 +217,36 @@ def _plain_values(draft: Draft) -> Values:
     fresh = _generated(draft, generator)
     if draft.peer is None:
         return Values(generator.name, fresh)
-    # Shared values may all fail a check, so the retries after the first batch share fewer.
-    rate = f"{_SHARED_RATE}"
-    if draft.is_checked:
-        rate = f"CASE WHEN r.i < {2 * draft.rows} THEN {rate} ELSE {_RETRY_RATE} END"
+    likely = _likely(draft, _SHARED_RATE)
+    shared = f"CASE WHEN random() < {likely} THEN {_random_item(draft.pool)} END"
     return Values(
         f"{draft.peer.label} or {generator.name}",
-        f"coalesce(CASE WHEN random() < {rate} THEN {_random_item(draft.pool)} END, {fresh})",
+        f"coalesce({shared}, {fresh})",
         first_values(draft.peer.values, max(draft.rows, 1)),
+    )
+
+
+def _likely(draft: Draft, rate: float) -> str:
+    """Return SQL for the chance to use the preferred values of a column.
+
+    They may all fail a check, so the retries after the first batch use fewer of them.
+    """
+    if not draft.is_checked:
+        return repr(rate)
+    return f"CASE WHEN r.i < {2 * draft.rows} THEN {rate!r} ELSE {_RETRY_RATE} END"
+
+
+def _flags(draft: Draft, flag: Flag) -> Values:
+    """Return random picks from the values of a flag, or others if none pass the check."""
+    fitting = f"list_filter([{', '.join(flag.values)}], lambda v: v IS NOT NULL)"
+    pool = f"SELECT coalesce(nullif({fitting}, []), [{', '.join(flag.usual)}])"
+    chosen = _drawn(draft, flag.label, pool)
+    if not draft.is_checked:
+        return chosen
+    other = _generated(draft, fallback(draft.sql_type, draft.spec.meta))
+    likely = _likely(draft, 1.0)
+    return replace(
+        chosen, expr=f"CASE WHEN random() < {likely} THEN {chosen.expr} ELSE {other} END"
     )
 
 
