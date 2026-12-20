@@ -8,6 +8,7 @@ from dbt_dataset_gen.inference.roles import Roles, infer_roles
 from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
 from dbt_dataset_gen.meta import TableMeta
 from dbt_dataset_gen.semantics import infer_type
+from tests.helpers import Data, column
 
 ACCT = "acct: acct_id cust_id open_dt sts_cd bal_amt"
 HIST = "acct_hist: acct_id cust_id sts_cd eff_dt end_dt curr_ind"
@@ -215,6 +216,50 @@ def test_names_in_several_sources() -> None:
     roles = build("a.acct: acct_id", "b.acct: acct_id", "b.acct_hist: acct_id eff_dt end_dt")
     assert roles.kinds["b.acct_hist"].base == "b.acct"
     assert roles.kinds["a.acct"].role == roles.kinds["b.acct"].role == "entity"
+
+
+def test_copy_owns_what_its_base_owns(data: Data) -> None:
+    """A copy has its own id and that of its base, and the other ids repeat."""
+    ids = [column(n, "integer") for n in ("acct_id", "cust_id")]
+    _ = data.run({"acct": ids, "acct_bkp": [*ids, column("acct_bkp_id", "integer")]})
+    for name in ("acct_id", "acct_bkp_id"):
+        assert data.has_unique_ids("acct_bkp", name, 100)
+    assert data.distinct("acct_bkp", "cust_id") < 100
+    assert data.overlap("acct_bkp", "acct", "acct_id") == 1
+
+
+def test_only_derived_tables(data: Data) -> None:
+    """Without the table of the thing, derived tables still join to each other."""
+    _ = data.run(
+        {
+            "acct_hist": [column("acct_id", "integer"), column("eff_dt", "date")],
+            "acct_bal_dly": [column("acct_id", "integer"), column("bal_dt", "date")],
+            "cust_acct_xref": [column("acct_id", "integer"), column("cust_id", "integer")],
+        }
+    )
+    sizes = {
+        t: data.distinct(t, "acct_id") for t in ("acct_hist", "acct_bal_dly", "cust_acct_xref")
+    }
+    assert all(1 < n < 100 for n in sizes.values())
+    shared = (
+        "SELECT count(*) FROM raw.acct_hist AS h JOIN raw.acct_bal_dly AS b USING (acct_id) "
+        "JOIN raw.cust_acct_xref AS x USING (acct_id)"
+    )
+    assert data.number(shared) > 0
+
+
+def test_fact_and_master_own_their_ids(data: Data) -> None:
+    """A prefix or a suffix does not hide what a table is about."""
+    tables = {
+        "fact_txn": [column("txn_id", "integer"), column("acct_id", "integer")],
+        "acct_mstr": [column("acct_id", "integer")],
+        "txn_smry": [column("txn_id", "integer"), column("tot_amt", "decimal(9,2)")],
+    }
+    report = data.run(tables)
+    assert data.has_unique_ids("fact_txn", "txn_id", 100)
+    assert data.has_unique_ids("acct_mstr", "acct_id", 100)
+    assert data.overlap("fact_txn", "acct_mstr", "acct_id") == 1
+    assert "s.fact_txn.txn_id: unique (the table is named after it)" in map(str, report.decisions)
 
 
 def test_chain_of_bases() -> None:

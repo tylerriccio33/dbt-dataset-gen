@@ -13,6 +13,17 @@ type Test = str | tuple[str, Mapping[str, object]]
 type Spec = tuple[Column, tuple[Test, ...]]
 
 
+@dataclass(frozen=True)
+class Table:
+    """The columns of a table, with the `meta.dataset_gen` of the table itself."""
+
+    columns: list[Spec]
+    meta: Mapping[str, object]
+
+
+type Tables = Mapping[str, list[Spec] | Table]
+
+
 def column(
     name: str,
     data_type: str | None,
@@ -51,7 +62,7 @@ def _test_node(uid: str, col: str, test: Test) -> dict[str, object]:
 
 def write_manifest(
     path: Path,
-    tables: dict[str, list[Spec]],
+    tables: Tables,
     constraints: Mapping[str, list[Mapping[str, object]]] | None = None,
 ) -> Path:
     """Return the path of a written manifest whose source `s` holds `tables`.
@@ -60,8 +71,9 @@ def write_manifest(
     """
     sources: dict[str, object] = {}
     nodes: dict[str, object] = {}
-    for table, columns in tables.items():
+    for table, spec in tables.items():
         uid = f"source.p.s.{table}"
+        columns = spec.columns if isinstance(spec, Table) else spec
         sources[uid] = {
             "source_name": "s",
             "name": table,
@@ -70,6 +82,7 @@ def write_manifest(
             "original_file_path": "models/staging/_sources.yml",
             "constraints": [] if constraints is None else constraints.get(table, []),
             "columns": {str(c["name"]): c for c, _ in columns},
+            "meta": {"dataset_gen": spec.meta} if isinstance(spec, Table) else {},
         }
         for col, tests in columns:
             for index, test in enumerate(tests):
@@ -112,7 +125,7 @@ class Data:
 
     def run(
         self,
-        tables: dict[str, list[Spec]],
+        tables: Tables,
         rows: int = 100,
         counts: Mapping[str, int] | None = None,
         null_rate: float = 0.1,

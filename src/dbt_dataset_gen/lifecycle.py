@@ -78,6 +78,8 @@ def order_dates(columns: Sequence[ColumnPlan], overridden: set[str]) -> tuple[Or
 
 def _obstacle(col: ColumnPlan, overridden: set[str]) -> str | None:
     """Return what decides the values of a date, so that they cannot move."""
+    if col.is_spined:
+        return f"the {col.generator} decides its values"
     if col.unique_sql is not None:
         return "a key decides its values"
     if col.fk is not None:

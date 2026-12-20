@@ -288,7 +288,8 @@ def test_abbreviations_join_tables(data: Data) -> None:
         ("zip_cd", "varchar(10)", "[0-9]{5}"),
         ("mail_addr_ln_1", "varchar", "[0-9]+ .+"),
         ("br_nm", "varchar", ".+ Branch"),
-        ("acct_typ_cd", "varchar(4)", "TYP[1-8]"),
+        ("acct_typ_cd", "varchar(4)", "CHK|SAV|MMA|CD|IRA|LOC|LN|CC"),
+        ("evt_typ_cd", "varchar(4)", "TYP[1-8]"),
     ],
 )
 def test_abbreviated_names_look_real(data: Data, name: str, data_type: str, pattern: str) -> None:

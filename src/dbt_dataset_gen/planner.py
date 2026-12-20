@@ -1,9 +1,11 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from dbt_dataset_gen.catalog import Catalog
+from dbt_dataset_gen.checks import all_checks
 from dbt_dataset_gen.columns import ColumnPlan, plan_column
 from dbt_dataset_gen.decisions import Decision, DecisionLog
-from dbt_dataset_gen.drafting import draft
+from dbt_dataset_gen.drafting import draft, spined
 from dbt_dataset_gen.errors import (
     CyclicRelationshipError,
     DatasetGenError,
@@ -12,20 +14,27 @@ from dbt_dataset_gen.errors import (
     UnresolvableRelationshipWarning,
     UntypedColumnWarning,
 )
+from dbt_dataset_gen.inference.roles import infer_roles
 from dbt_dataset_gen.inference.words import normalize
-from dbt_dataset_gen.keys import key_unique_sets
+from dbt_dataset_gen.labels import find_pairs
 from dbt_dataset_gen.lifecycle import Ordering, order_dates
 from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
-from dbt_dataset_gen.matching import Catalog, add_soft_parents, declared_parents, match_columns
-from dbt_dataset_gen.scope import Scope, all_checks
+from dbt_dataset_gen.matching import add_soft_parents, declared_parents, match_columns
+from dbt_dataset_gen.scope import Scope
 from dbt_dataset_gen.semantics import infer_type
+from dbt_dataset_gen.shapes.acceptance import shape_table
+from dbt_dataset_gen.shapes.spine import Spine
+from dbt_dataset_gen.sizing import size_tables
 from dbt_dataset_gen.sql import qualified
 from dbt_dataset_gen.types import VARCHAR, SqlType, parse_type
 
 
 @dataclass(frozen=True)
 class TablePlan:
-    """Everything needed to create, fill and validate one table."""
+    """Everything needed to create, fill and validate one table.
+
+    The `spine` may turn out to have fewer rows than planned. The table then has fewer as well.
+    """
 
     table: SourceTable
     rows: int
@@ -34,6 +43,7 @@ class TablePlan:
     primary_key: str | None
     unique_sets: tuple[tuple[str, ...], ...]
     orderings: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    spine: Spine | None = None
 
     @property
     def target(self) -> str:
@@ -56,6 +66,41 @@ def plan(
     Raises:
         DatasetGenError: If an argument is invalid.
     """
+    if not 0 <= null_rate <= 1:
+        msg = "null_rate must be between 0 and 1"
+        raise DatasetGenError(msg)
+    counts, fixed = _row_counts(tables, rows, rows_per_table)
+    warnings: list[DatasetGenWarning] = []
+    by_id = {t.unique_id: _resolve_relationships(t, tables, warnings) for t in tables}
+    types = {
+        uid: {c.name: resolve_type(t, c, warnings) for c in t.columns} for uid, t in by_id.items()
+    }
+    catalog = Catalog(by_id, types, infer_roles(by_id, types), counts, fixed)
+    declared = topological_order(declared_parents(by_id.values()))
+    scope = Scope(catalog, match_columns(catalog, declared), "", {}, warnings, null_rate)
+    sizes, sized = size_tables(scope)
+    catalog = replace(catalog, counts=sizes)
+    scope = replace(scope, catalog=catalog, matches=match_columns(catalog, declared))
+    log = DecisionLog() if log is None else log
+    plans: list[TablePlan] = []
+    earlier: dict[str, frozenset[str]] = {}
+    for uid in topological_order(add_soft_parents(catalog, scope.matches.homes)):
+        scope = replace(scope, uid=uid, earlier=earlier)
+        log.add(*scope.kind.decisions, sized.get(uid), *_guessed_types(scope))
+        plans.append(_plan_table(scope, log))
+        earlier[uid] = frozenset(c.name for c in plans[-1].columns if c.unique and c.not_null)
+        log.close(scope.table.key)
+    return plans, warnings
+
+
+def _row_counts(
+    tables: Sequence[SourceTable], rows: int, rows_per_table: Mapping[str, int] | None
+) -> tuple[dict[str, int], frozenset[str]]:
+    """Return the rows that the user asked for, and the tables with a number of their own.
+
+    Raises:
+        DatasetGenError: If a table is unknown or a number is negative.
+    """
     overrides = dict(rows_per_table) if rows_per_table is not None else {}
     keys = {t.key for t in tables}
     unknown = sorted(set(overrides) - keys)
@@ -66,25 +111,7 @@ def plan(
     if any(n < 0 for n in counts.values()):
         msg = "row counts must be >= 0"
         raise DatasetGenError(msg)
-    if not 0 <= null_rate <= 1:
-        msg = "null_rate must be between 0 and 1"
-        raise DatasetGenError(msg)
-    warnings: list[DatasetGenWarning] = []
-    by_id = {t.unique_id: _resolve_relationships(t, tables, warnings) for t in tables}
-    types = {
-        uid: {c.name: resolve_type(t, c, warnings) for c in t.columns} for uid, t in by_id.items()
-    }
-    catalog = Catalog(by_id, types, counts)
-    matches = match_columns(catalog, topological_order(declared_parents(by_id.values())))
-    order = topological_order(add_soft_parents(catalog, matches.homes))
-    log = DecisionLog() if log is None else log
-    plans: list[TablePlan] = []
-    for i, uid in enumerate(order):
-        scope = Scope(by_id[uid], catalog, matches, tuple(order[:i]), warnings, null_rate)
-        log.add(matches.histories.get(uid), *_guessed_types(scope))
-        plans.append(_plan_table(scope, log))
-        log.close(scope.table.key)
-    return plans, warnings
+    return counts, frozenset(t.unique_id for t in tables if t.key in overrides)
 
 
 def topological_order(parents: Mapping[str, set[str]]) -> list[str]:
@@ -170,10 +197,17 @@ def _guessed_types(scope: Scope) -> list[Decision]:
 
 def _plan_table(scope: Scope, log: DecisionLog) -> TablePlan:
     table = scope.table
-    keys = key_unique_sets(scope)
-    drafts = [draft(scope, index, spec, keys) for index, spec in enumerate(table.columns)]
-    log.add(*(decision for d in drafts for decision in d.decisions))
-    columns = [plan_column(d) for d in drafts]
+    shaped = shape_table(scope)
+    log.add(*shaped.decisions)
+    spine, pairs = shaped.spine, find_pairs(scope)
+    columns: list[ColumnPlan] = []
+    for index, spec in enumerate(table.columns):
+        if spine is not None and spec.name in spine.names:
+            columns.append(spined(scope, spec, spine))
+        else:
+            drafted = draft(scope, index, spec, shaped.keys, pairs)
+            log.add(*drafted.decisions)
+            columns.append(plan_column(drafted))
     pks = [c.name for c in table.columns if c.primary_key]
     ordered = order_dates(columns, {c.name for c in table.columns if c.meta.fakeit is not None})
     log.add(*(_ordering_decision(table, o) for o in ordered))
@@ -192,6 +226,7 @@ def _plan_table(scope: Scope, log: DecisionLog) -> TablePlan:
         primary_key=pks[0] if len(pks) == 1 else None,
         unique_sets=table.unique_sets,
         orderings=tuple(after.items()),
+        spine=spine,
     )
 
 
