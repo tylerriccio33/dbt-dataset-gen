@@ -25,6 +25,7 @@ ambiguous ones, so `curr_cd` is a currency and `curr_ind` tells whether a row is
 | Column | Data |
 | --- | --- |
 | Last word is `id` | Never NULL. Unique in its own table, and repeats in the others. |
+| Words in front of a known id, like `orig_txn_id`, `mgr_emp_id`, `ship_to_addr_id` | Ids of that id's home. May be NULL. In its own table, an earlier row or NULL. |
 | Last word is `cd` | About eight codes. They are real ones for usual banking words, like `CHK` and `SAV` in `acct_typ_cd`, and else like `TYP1`. |
 | `acct_typ_desc`, `_nm` or `_txt` next to `acct_typ_cd` | The description of the code, like `Checking`. Every table describes a code in the same way. |
 | `*_ind`, `*_flg`, `*_flag`, `*_yn`, `*_sw`, `is_*`, `has_*` | `Y`/`N` in text, 1/0 in numbers. `dr_cr_ind` holds `D`/`C`. |
@@ -40,6 +41,20 @@ The home is a table with a declared key on the column. Next comes a table named 
 An id belongs to the table named after it, and a bare `id` belongs to every table. Without such a
 table, it belongs to the home, unless the home has another id as its key. So `transactions.account_id`
 repeats ids of `accounts`.
+
+An id that ends in another id refers to the home of the longest one, whatever the words in front.
+So `opened_by_emp_id` holds ids of `emp`. `gl_acct_id` holds ids of `acct`, unless a table owns
+`gl_acct_id`. Words like `parent`, `orig`, `from` or `by` only make the report clearer.
+
+Such an id may also refer to its own table, like `parent_acct_id` in `acct`. So does `parent_id`
+next to a bare `id`. Then it names an earlier row, never the row itself. So parents form no
+cycles. Most rows have no parent, so at least 80% are NULL. A `null_rate` in the meta, or
+`--null-rate 0`, changes that. `from_acct_id` and `to_acct_id` differ in each row. So do `dr_` and
+`cr_`, or `src_` and `tgt_`.
+
+Some columns keep their usual values instead. Tests, constraints and meta decide that, and so do
+types that cannot hold the ids. A home that must come later does too. So does a `not_null` test on a
+reference to its own table: its first row has nothing before it.
 
 Ids also repeat in their own table in these cases:
 
@@ -132,6 +147,20 @@ parents, the first parents get one line. Without a base, the table makes its own
 
 Of the other roles, only the aggregate still decides just who owns which id.
 
+A table that the name leaves plain may still derive from another by its columns. So `acct_curr`,
+`crm_acct` or `ACCT_FINAL` may copy `acct`. Such a table needs the id of the other table. It needs
+three columns besides audit ones like `load_dt` or `src_sys_cd`. And it shares a column that is no
+id and not as common as `name` or `status_cd`.
+
+The columns that it adds decide the role. None, or only audit columns, make a copy, and so do
+fewer columns. A period column makes it periodic. A history by its columns gets the other table
+as its base. Any other column of its own means no relation.
+
+Two tables may each fit as the base of the other. Then the base is the one that its id names. Next
+come the one without a marker word, the one with more rows asked for, and more columns. Last come a shorter name and the first name. A word in the name, a base found by name
+and the meta always win. The report lists every match and every candidate that lost. Each has a
+score: the weighed share of the smaller table that both have.
+
 If the names mislead, say so in the meta of the source table. `role: none` turns the rules off:
 `meta: {dataset_gen: {role: history, base: shop.acct}}`.
 
@@ -190,7 +219,8 @@ In Python, read `report.decisions` or the `dbt_dataset_gen` logger.
 - Requires `duckdb==2.0.0`: the community fakeit build only loads on the exact DuckDB version of its
   build.
 - Columns without `data_type` get a type guessed from the name and an `UntypedColumnWarning`.
-- Self-referencing or cyclic relationships between sources are not supported.
+- Self-referencing or cyclic relationships declared between sources are not supported. Ids like
+  `parent_acct_id` refer to their own table by name alone.
 - Tests on a model also apply to its source. The model must have one parent and pass the column
   through unchanged. That covers `col`, `col as alias`, `cast(col as ...) as alias` and
   `col::type`.
