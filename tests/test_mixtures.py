@@ -17,15 +17,22 @@ from tests.test_lookups import accepts
 THINGS = ("acct", "cust", "txn", "acct_typ", "Product_Type", "prod", "txn_sts", "code", "region")
 AFFIXES = ("{}", "{}_hist", "{}_lkp", "ref_{}", "{}_dly", "stg_{}", "{}_bkp", "cust_{}_xref",
            "{}_dtl", "{}_smry", "LKP_{}", "fact_{}", "{}_summary", "{}s", "{}_vw", "{}_scd",
-           "{}_audit", "{}_hist_vw", "STG_{}_HIST", "{}_bkp_2024")  # fmt: skip
+           "{}_audit", "{}_hist_vw", "STG_{}_HIST", "{}_bkp_2024", "{}_bal_dly", "{}_mthly",
+           "{}_eod", "{}_snap", "dly_{}", "daily_{}_rate", "GL_{}_MTHLY", "{}_xref", "{}_map",
+           "{}_rel", "{}_assoc", "{}_brdg", "{}_line", "{}_item", "{}_ln", "{}_detail")  # fmt: skip
 NAMES = ("{}_id", "{}_cd", "{}_code", "{}_desc", "{}_nm", "{}_key", "{}", "id", "cd", "desc",
          "code_type", "code", "eff_dt", "end_dt", "curr_ind", "bal_amt", "line_no", "load_ts",
          "{}_DESC", "acct_typ_cd", "acct_typ_desc", "name", "valid_from", "valid_to",
          "version_nbr", "ver_no", "seq", "{}_hist_id", "{}_sk", "dbt_scd_id", "dbt_valid_from",
          "dbt_valid_to", "dbt_updated_at", "current_flag", "is_current", "load_dt", "created_at",
-         "open_dt", "EFF_DT", "END_TS", "audit_ts")  # fmt: skip
+         "open_dt", "EFF_DT", "END_TS", "audit_ts", "as_of_dt", "snap_dt", "business_dt",
+         "period_end_dt", "mth_end_dt", "rpt_dt", "yr_mth", "period_cd", "ccy_cd", "line_nbr",
+         "ln_no", "seq_nbr", "item_nbr", "line_id", "{}_dtl_id", "related_{}_id", "{}_xref_id",
+         "net_chg_amt", "pnl_amt", "int_rt", "curr_bal_amt", "ledger_bal", "position_amt",
+         "rel_typ_cd", "tot_amt")  # fmt: skip
 TYPES = ("integer", "varchar", "varchar(1)", "varchar(3)", "char(4)", "decimal(4,1)", "tinyint",
-         "date", "timestamp", "boolean", "bigint", None)  # fmt: skip
+         "date", "timestamp", "boolean", "bigint", None, "decimal(12,2)", "varchar(10)", "double",
+         "smallint", "timestamptz", "varchar(6)")  # fmt: skip
 COUNTS = (0, 1, 3, 12)
 
 
