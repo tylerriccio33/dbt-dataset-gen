@@ -32,6 +32,8 @@ _NOUNS = {
 }
 # Things with many rows of their own, although they also have codes.
 _THINGS = frozenset({"product"})
+# Roles whose base can be told from the ids that the table holds.
+_BY_ID = frozenset({R.PERIODIC, R.DETAIL})
 
 
 def noun(role: TableRole) -> str:
@@ -276,11 +278,28 @@ def _find_base(subject: Subject, role: TableRole, subjects: Sequence[Subject]) -
             )
             if other is not subject and kinds <= rest and told_apart:
                 found.append(other)
-        elif len(kinds) == 0 and len(name.core) < len(mine.core) and role != R.BRIDGE:
-            ends = mine.core[: len(name.core)], mine.core[-len(name.core) :]
-            if name.core in ends and subject.identifies(name):
-                found.append(other)
+        elif len(kinds) == 0 and _is_named(subject, other, role):
+            found.append(other)
     return _closest(subject, found, nearest=False)
+
+
+def _is_named(subject: Subject, other: Subject, role: TableRole) -> bool:
+    """Return whether `other`, a table of things, is what `subject` is about.
+
+    Its name starts or ends the name of `subject`, and `subject` has its id. A role in `_BY_ID`
+    also counts an id that shares a word with the name. `GL_BAL_MTHLY` has `GL_ACCT_ID`, so it is
+    about `GL_ACCT`. The lines of `ORDER` have `ORDER_ID`, and their header is `ORDER_HEADER`.
+    """
+    mine, theirs = subject.name.core, other.name.core
+    if len(theirs) < len(mine) and role != R.BRIDGE:
+        ends = mine[: len(theirs)], mine[-len(theirs) :]
+        if theirs in ends and subject.identifies(other.name):
+            return True
+    if role not in _BY_ID:
+        return False
+    if subject.identifies(other.name):
+        return not set(mine).isdisjoint(theirs)
+    return theirs[: len(mine)] == mine and subject.identifies(subject.name)
 
 
 def _is_versioned(subject: Subject) -> bool:

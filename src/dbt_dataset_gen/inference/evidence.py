@@ -6,6 +6,7 @@ from functools import cached_property
 
 from dbt_dataset_gen.inference.code_values import KNOWN_CODES
 from dbt_dataset_gen.inference.history import infer_history
+from dbt_dataset_gen.inference.lines import counts_lines
 from dbt_dataset_gen.inference.lookups import LookupColumns, describes_one, find_lookup
 from dbt_dataset_gen.inference.markers import EVENT_WORDS, LIST_WORDS, Marker, TableRole
 from dbt_dataset_gen.inference.names import TableName, singular
@@ -47,15 +48,18 @@ class Subject:
         whole = "_".join(self.name.words)
         return next((c for n, c in self.names.items() if n == f"{whole}_id"), None)
 
-    def identifies(self, thing: TableName) -> bool:
-        """Return whether a column holds the id or the number of `thing`."""
-        core = "_".join(thing.core)
-        stems = {
+    @cached_property
+    def id_stems(self) -> frozenset[str]:
+        """What the ids and numbers of the table are of: `gl_acct` for `GL_ACCT_ID`."""
+        return frozenset(
             "_".join(singular(w) for w in n.split("_")[:-1])
             for n in self.names
             if n.endswith(("_id", "_key", "_number"))
-        }
-        return core in stems
+        )
+
+    def identifies(self, thing: TableName) -> bool:
+        """Return whether a column holds the id or the number of `thing`."""
+        return "_".join(thing.core) in self.id_stems
 
 
 @dataclass(frozen=True)
@@ -146,6 +150,17 @@ def _bridge(claim: Claim) -> Verdict:
 def _detail(claim: Claim) -> Verdict:
     subject = claim.subject
     line = next((c for n, c in subject.names.items() if n.endswith(_LINES)), None)
+    others = [c.name for c in subject.table.columns if is_id(c.name)]
+    if line is None:
+        line = next(
+            (
+                c.name
+                for c in subject.table.columns
+                if counts_lines(c.name, subject.types[c.name])
+                and (not is_id(c.name) or len(others) > 1)
+            ),
+            None,
+        )
     if line is not None:
         return Verdict(holds=True, evidence=(f"{line} counts the lines",))
     if claim.base is not None and subject.identifies(claim.base.name):
