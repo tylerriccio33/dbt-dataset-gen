@@ -99,7 +99,38 @@ Where metadata rules a column out, it keeps its usual values, and the report say
 without an id is an ordinary table that repeats its ids. So is one with nothing to tell its
 versions apart. So is one with more versions for each id than its dates have days.
 
-The other roles (periodic, bridge, detail, aggregate) still only decide who owns which id.
+A periodic table has one row per thing per period, like `acct_bal_dly` with `as_of_dt`. The
+thing comes from its base, found by name or by its id: `GL_BAL_MTHLY` with `GL_ACCT_ID` is about
+`GL_ACCT`. Without a base, the table makes its own ids. With no id, as in `daily_fx_rate`, the
+things are codes.
+
+- The step is a day, a week, a month, a quarter or a year, as the name says. Days are business
+  days if the name says `bus`, `business` or `wkday`. A month ends on its last day, or starts on
+  the first if the column says `start` or `begin`. The period can be a date, a timestamp, an
+  integer like `20240131` or `202401`, or text. The latest period is yesterday, or the last one
+  that is over. None lies ahead.
+- Default rows are every thing of the base over 10 periods. A step with fewer usual periods has
+  those: 8 quarters or 5 years. `rows_per_table` is met exactly, with fewer things or fewer periods. Things that opened later (`open_dt`) start when they opened.
+- Measures like `bal_amt` walk from period to period in small steps, and sometimes stand still.
+  They are not negative, unless the name says `net`, `pnl`, `chg` or `change`. The latest value
+  of a balance is the current balance of the base, if it has one like `curr_bal_amt`.
+- The thing and its period are unique together. A table without a period column, or with a test
+  that rules the shape out, is an ordinary table.
+
+A bridge has each pair of two ids once, each id from its home table. Most ids of the larger side
+have one partner, some have two or three, and not every id appears. A bridge between a table and
+itself never pairs an id with itself. Ids without a home table get made numbers. More rows than
+there are pairs make an ordinary table, and the report says why. Other ids than the first two
+keep their usual values.
+
+A detail has lines for each id of its header table, like `txn_dtl` for `txn`. Every parent has
+at least one line, about three on average. Most have few and a few have many. The line number
+counts 1 to n for each parent. Its name is `line_nbr`, `ln_no`, `seq_nbr`, `item_nbr`, or
+`line_id` next to another id. The parent and the line number are unique together, and an id of
+its own, like `txn_dtl_id`, is unique. `rows_per_table` is met exactly. With fewer rows than
+parents, the first parents get one line. Without a base, the table makes its own parents.
+
+Of the other roles, only the aggregate still decides just who owns which id.
 
 If the names mislead, say so in the meta of the source table. `role: none` turns the rules off:
 `meta: {dataset_gen: {role: history, base: shop.acct}}`.
