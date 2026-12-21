@@ -1,7 +1,8 @@
 """The period column of a periodic table: which column it is, its step and how it writes a date.
 
-A period is a day, a week, a month, a quarter or a year. Each is the date on which it ends, or on
-which it starts if the name of the column says so. The latest period is the last one that is over.
+A period is a day, a week, a month, a quarter or a year. Each is the date on which it ends.
+If the name of the column says so, it is the date on which it starts.
+The latest period is the last one that is over.
 """
 
 from dataclasses import dataclass
@@ -72,7 +73,7 @@ class Period:
     """The column that tells the period of a row.
 
     `step` is the finest step that its values tell apart. A `pattern` of strftime writes a date
-    in a column of text or numbers. Dates are written as they are.
+    in a column of text or numbers. It keeps dates as they are.
     """
 
     name: str

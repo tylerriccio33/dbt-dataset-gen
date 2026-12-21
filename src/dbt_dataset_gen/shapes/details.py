@@ -2,7 +2,7 @@
 
 The parents are the rows of the header table, or ids that the shape makes. Every parent has one
 line or more: most have few and a few have many. The line number counts from 1 within a parent
-without gaps, so a parent and a line number identify a line.
+without gaps. A parent and a line number identify a line.
 """
 
 from dataclasses import dataclass

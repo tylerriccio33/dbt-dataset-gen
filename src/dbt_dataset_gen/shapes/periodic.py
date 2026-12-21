@@ -1,12 +1,12 @@
 """A periodic table has one row for each thing and period, like a daily balance or a monthly rate.
 
 The things are those of the base table, or ids that the shape makes. Periods follow each other
-without gaps, up to the latest one that is over, and a thing that opened later starts at its
+without gaps, up to the latest one that is over. A thing that opened later starts at its
 opening. Measures drift from period to period. See `periods` for the dates and `measures` for
 the values.
 
-The rows come in the order of the periods, the latest first, so that a table with fewer rows than
-planned has the latest periods of all things, and then older ones of some.
+The rows come in the order of the periods, the latest first. A table with fewer rows than
+planned then has the latest periods of all things, and older ones of some.
 """
 
 from dataclasses import dataclass, replace
@@ -81,7 +81,8 @@ def spine(scope: Scope) -> Spine | NoShape:
         why = f"{count} rows are {steps} {layout.step.label}s of {things.count} things"
         return NoShape(f"{why}, and a table has at most {_MOST[layout.step]}")
     born = births(scope, layout.base)
-    # A thing that opened late has fewer periods, so a count that is asked for goes further back.
+    # A thing that opened late has fewer periods, so a count that the caller asks for goes
+    # further back.
     is_fixed = scope.uid in scope.catalog.fixed
     reach = min(_MOST[layout.step], steps * 2 if is_fixed and len(born) > 0 else steps)
     period, sql_type = layout.period, scope.types[layout.period.name]

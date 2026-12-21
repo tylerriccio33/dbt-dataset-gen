@@ -1,9 +1,9 @@
 """Measures of a periodic table drift from period to period instead of jumping.
 
 A measure follows a random walk for each thing. Its latest value is the value of the thing in
-its base table, if the base has a column for it. Older values step away from it by a few percent,
-and sometimes by nothing. The walk is reflected at the bounds that the type and the name give, so
-a balance never turns negative unless its name says that it may.
+its base table. The base needs a column for it. Older values step away from it by a few percent,
+and sometimes by nothing. The walk bounces off the bounds that the type and the name give.
+A balance never turns negative unless its name says that it may.
 """
 
 from dataclasses import dataclass
@@ -27,7 +27,7 @@ _FX = frozenset({"fx", "exchange", "conversion"})
 _SIGNED = frozenset({"net", "pnl", "change", "chg", "delta", "variance"})
 # The latest value of a thing is also called by these words, which say nothing else.
 _CURRENT = frozenset({"current", "latest"})
-# The step of a walk, as a share of the latest value, and in units of the type at the least.
+# The step of a walk is a share of the latest value, and at least some units of the type.
 _STEP = 0.02
 _MIN_UNITS = 2
 # The walk stands still in one of this many steps.

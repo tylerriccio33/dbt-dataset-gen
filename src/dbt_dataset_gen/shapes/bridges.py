@@ -1,9 +1,9 @@
 """A bridge holds each combination of two ids once, like the customers of an account.
 
-Each id comes from its home, the table that has the ids, or is made when there is none. Most ids
-of the left side have one partner and a few have two or three, and not every id of the left side
-appears. A bridge that joins a table to itself, like `PARTY_ID` and `RELATED_PARTY_ID`, never
-pairs an id with itself.
+Each id comes from its home, the table that has the ids. When there is none, the shape makes the
+ids. Most ids of the left side have one partner and a few have two or three. Not every id of the
+left side appears. A bridge that joins a table to itself, like `PARTY_ID` and `RELATED_PARTY_ID`,
+never pairs an id with itself.
 """
 
 import math
@@ -78,7 +78,7 @@ class Layout:
 
 @dataclass(frozen=True)
 class _Plan:
-    """How the rows are shared out: `used` ids of the left side appear, with `count` rows."""
+    """How the rows divide: `used` ids of the left side appear, with `count` rows."""
 
     layout: Layout
     count: int
@@ -133,7 +133,8 @@ def spine(scope: Scope) -> Spine | NoShape:
 def find_layout(scope: Scope, *, sizing: bool = False) -> Layout | NoShape:
     """Return the two sides of the bridge, or why it has none.
 
-    While `sizing`, no table is written yet, so nothing is known about the ids of the homes.
+    While `sizing`, the shape has not written a table yet.
+    So it knows nothing about the ids of the homes.
     """
     ids = [
         c.name for c in scope.table.columns if is_key(scope, c.name) and not is_surrogate(scope, c)
@@ -181,7 +182,7 @@ def _home(scope: Scope, name: str) -> tuple[str, Ref | None]:
 
 
 def _plan(layout: Layout, count: int) -> _Plan | NoShape:
-    """Return how `count` rows are shared out, with sides that have no home made large enough."""
+    """Return how `count` rows divide, and make the sides that have no home large enough."""
     left, right = layout.left, layout.right
     start = ceil(count / _PARTNERS)
     if left.size is None:
@@ -223,7 +224,7 @@ def _partner(layout: Layout) -> str:
     """Return SQL for the position of the partner, given the id `q` and its row `m` from 0.
 
     The partners of an id follow each other in the list, from a start that the id decides. Of the
-    ids of the same thing, the one in the same place is left out.
+    ids of the same thing, it leaves out the one in the same place.
     """
     size = layout.right.known
     if layout.is_self:

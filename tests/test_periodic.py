@@ -376,7 +376,7 @@ def test_upper_case_names(data: Data) -> None:
 
 
 def test_the_base_has_another_name(data: Data) -> None:
-    """The table of the thing is found through its id, like the ledger accounts of a balance."""
+    """The shape finds the table of the thing through its id, like ledger accounts of a balance."""
     ledger = [column("GL_ACCT_ID", "integer"), column("ACCT_NM", "varchar(20)")]
     table = [
         column("GL_ACCT_ID", "integer"),
@@ -395,7 +395,7 @@ def test_the_base_has_another_name(data: Data) -> None:
 
 
 def test_without_a_base(data: Data) -> None:
-    """The things are made: ten days for each of ten ids."""
+    """The shape makes the things: ten days for each of ten ids."""
     table = [
         column("acct_id", "integer"),
         column("as_of_dt", "date"),

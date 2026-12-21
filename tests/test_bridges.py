@@ -138,7 +138,7 @@ def test_three_ids(data: Data) -> None:
 
 
 def test_ids_without_homes(data: Data) -> None:
-    """Ids that have no table are made, about as many as the rows ask for."""
+    """The shape makes ids that have no table, about as many as the rows ask for."""
     report = data.run({"cust_acct_xref": LINK})
     rows = report.tables["s.cust_acct_xref"]
     assert rows == 100
