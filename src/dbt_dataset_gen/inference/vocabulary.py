@@ -210,3 +210,46 @@ RARE_STAGES = frozenset(f"{_CLOSED} {_DELETED}".split())
 FUTURE_STAGES = ROW_ENDS | {"maturity"}
 # These words name a kind of date and say nothing about which lifecycle it belongs to.
 DATE_WORDS = frozenset({"date", "datetime", "timestamp", "time", "at", "on", "last"})
+# Words in the name of a date that say it is the period of a row, like `as_of_dt` or `rpt_mth`.
+PERIOD_WORDS = frozenset({
+    "period", "snapshot", "snap", "business", "bus", "reporting", "report", "rpt", "eod", "eom",
+    "asof", "fiscal", "calendar", "cal", "yyyymm", "yyyymmdd", "weekday", "wkday", "week",
+    "weekly", "month", "monthly", "quarter", "quarterly", "year", "yearly", "annual",
+})  # fmt: skip
+
+
+def _roles(**parts: str) -> dict[str, str]:
+    """Return each word mapped to the part it names, from `part="word word"`."""
+    return {word: part.replace("_", " ") for part, words in parts.items() for word in words.split()}
+
+
+# Words in front of an id that say which part the other row plays: `orig_txn_id`, `mgr_emp_id`.
+ROLE_WORDS = _roles(
+    the_original_one="original reversal reversed",
+    a_parent="parent root head top ultimate master",
+    a_child="child sub",
+    the_one_before="previous prior old former",
+    the_one_after="next new replacement successor surviving merged",
+    a_related_one="related rel rltd rlt linked link associated assoc other",
+    one_of_several="primary secondary joint co main alternate alt first second last latest left "
+    "right",
+    where_it_comes_from="from source origin originating sender payer remitter",
+    where_it_goes="to target tgt destination dest receiver recipient payee beneficiary",
+    a_side_of_the_entry="dr cr debit credit offset contra",
+    who_acts="by manager supervisor owner holder approver reviewer creator referrer referring "
+    "introducer guarantor sponsor agent broker",
+    what_it_serves="bill billing ship shipping mailing home sold",
+)
+# Pairs of those words whose ids differ in a row: money moves from one account to another.
+PAIRED_ROLES = (
+    ("from", "to"),
+    ("source", "target"),
+    ("source", "tgt"),
+    ("source", "destination"),
+    ("source", "dest"),
+    ("origin", "destination"),
+    ("dr", "cr"),
+    ("debit", "credit"),
+    ("sender", "receiver"),
+    ("payer", "payee"),
+)

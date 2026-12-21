@@ -294,3 +294,16 @@ def test_validate_catches_misordered_dates(conn: duckdb.DuckDBPyConnection) -> N
     )
     with pytest.raises(DatasetGenError, match=r"end_date after \['start_date'\]"):
         _ = validate(conn, plans[0], 1, {})
+
+
+def test_validate_catches_bad_pointers(conn: duckdb.DuckDBPyConnection) -> None:
+    """Validation rejects a row that points to itself or to no row."""
+    columns = (ColumnSpec("acct_id", "int"), ColumnSpec("parent_acct_id", "int"))
+    table = SourceTable("source.p.s.acct", "s", "acct", "raw", "acct", columns)
+    plans, _ = plan([table], 2, None, 0.0)
+    _ = conn.execute(
+        "CREATE SCHEMA raw; CREATE TABLE raw.acct (acct_id INT, parent_acct_id INT);"
+        "INSERT INTO raw.acct VALUES (1, 1), (2, 7)"
+    )
+    with pytest.raises(DatasetGenError, match=r"points to its own row.*points to no row"):
+        _ = validate(conn, plans[0], 2, {})
