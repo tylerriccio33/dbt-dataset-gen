@@ -14,17 +14,18 @@ Each thing of the base table has one or more versions, about three on average. W
 Without a base, the shape makes the things itself, one for about each three rows.
 """
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 from dbt_dataset_gen.checks import all_checks, excludes_null
 from dbt_dataset_gen.scope import Scope
-from dbt_dataset_gen.sequences import capacity, peer_values, sequence
+from dbt_dataset_gen.sequences import sequence
 from dbt_dataset_gen.shapes import timeline
-from dbt_dataset_gen.shapes.layout import Layout, find_layout, is_birth
+from dbt_dataset_gen.shapes.layout import Layout, births, find_layout
 from dbt_dataset_gen.shapes.sharing import copied
 from dbt_dataset_gen.shapes.spine import NoShape, Spine, SpineColumn
+from dbt_dataset_gen.shapes.things import Made, fit, made_ids, numbered, with_ids
 from dbt_dataset_gen.shapes.timeline import Birth, Query, Unit
-from dbt_dataset_gen.sql import ident, literal, qualified
+from dbt_dataset_gen.sql import ident, literal
 from dbt_dataset_gen.types import Family, SqlType
 
 _LABEL = "history"
@@ -51,17 +52,6 @@ class _Filled:
     counts: bool = False
 
 
-@dataclass(frozen=True)
-class _Made:
-    """The ids that the shape makes for each thing, as parts of the SQL of `base`."""
-
-    filled: list[_Filled] = field(default_factory=list[_Filled])
-    selects: list[str] = field(default_factory=list[str])
-    joins: list[str] = field(default_factory=list[str])
-    wheres: list[str] = field(default_factory=list[str])
-    reads: set[str] = field(default_factory=set[str])
-
-
 def rows(scope: Scope) -> int:
     """Return about three versions for each thing of the base, or the usual rows without one."""
     layout = find_layout(scope, sizing=True)
@@ -80,9 +70,9 @@ def spine(scope: Scope) -> Spine | NoShape:
     unit = timeline.unit_of([scope.types[c].family for c in layout.dates])
     if unit == Unit.DAY and -(-count // min(count, max(things, 1))) > timeline.MAX_PER_THING:
         return NoShape(f"{count} rows are more versions of {things} things than they have days")
-    made = _made_ids(scope, layout, things)
+    made = made_ids(scope, layout.own, things)
     filled = [
-        *made.filled,
+        *(_Filled(c, ident(c.name)) for c in made.columns),
         *_shared(scope, layout),
         *_dates(scope, layout, unit),
         *_marks(scope, layout, count),
@@ -91,7 +81,7 @@ def spine(scope: Scope) -> Spine | NoShape:
         base=_base(scope, layout, made, things),
         rows=count,
         unit=unit,
-        births=[Birth(f"__b{i}", f) for i, (_, f) in enumerate(_births(scope, layout))],
+        births=[Birth(f"__b{i}", b.family) for i, b in enumerate(births(scope, layout.base))],
         pools=_pools(layout),
         limit=min((scope.types[c].int_range[1] for c in layout.counters), default=count),
         columns={f.column.name: f.sql for f in filled if not f.counts},
@@ -114,34 +104,6 @@ def spine(scope: Scope) -> Spine | NoShape:
         ),
         reads=frozenset({*made.reads, *([] if layout.base is None else [layout.base.uid])}),
     )
-
-
-def _made_ids(scope: Scope, layout: Layout, things: int) -> _Made:
-    """Return the ids that each thing gets: numbers, or values of the parent that they refer to."""
-    made = _Made()
-    for index, name in enumerate(layout.own):
-        sql_type, rel = scope.types[name], scope.spec(name).relationship
-        wide = _fit(sql_type, things)
-        column = SpineColumn(name, wide, "one for each thing")
-        sql = sequence(wide, things, "n.__k", scope.matches.length(scope.ref(name)))
-        if rel is not None and rel.parent is not None:
-            parent = scope.catalog.tables[rel.parent]
-            peers = peer_values(qualified(parent.schema, parent.identifier), rel.field, sql_type)
-            made.joins.append(
-                f"CROSS JOIN (SELECT list(k ORDER BY rank) AS ids FROM ({peers})) AS r{index}"  # ruff: ignore[suspicious-sql-string-construction]
-            )
-            made.wheres.append(f"r{index}.ids[n.__k] IS NOT NULL")
-            made.reads.add(rel.parent)
-            column = replace(column, sql_type=sql_type, source=(rel.parent, rel.field))
-            sql = f"r{index}.ids[n.__k]"
-        made.selects.append(f"{sql} AS {ident(name)}")
-        made.filled.append(_Filled(column, ident(name)))
-    return made
-
-
-def _fit(sql_type: SqlType, count: int) -> SqlType:
-    """Return the type, or a wider one that the column does not take if it cannot hold `count`."""
-    return sql_type if capacity(sql_type) >= count else _WIDER.get(sql_type.family, sql_type)
 
 
 def _shared(scope: Scope, layout: Layout) -> list[_Filled]:
@@ -205,32 +167,16 @@ def _pools(layout: Layout) -> str | None:
     return f"SELECT {pools} FROM {base.source}"  # ruff: ignore[suspicious-sql-string-construction]
 
 
-def _births(scope: Scope, layout: Layout) -> list[tuple[str, Family]]:
-    """Return the dates of the base before which a thing has no version, with their types."""
-    if layout.base is None:
-        return []
-    uid, types = layout.base.uid, scope.catalog.types[layout.base.uid]
-    return [
-        (c.name, types[c.name].family)
-        for c in scope.catalog.tables[uid].columns
-        if types[c.name].family in {Family.DATE, Family.TIMESTAMP} and is_birth(c.name)
-    ]
-
-
-def _base(scope: Scope, layout: Layout, made: _Made, things: int) -> str:
+def _base(scope: Scope, layout: Layout, made: Made, things: int) -> str:
     """Return the SQL for `base`: a row for each thing, with the values that its versions share."""
     base = layout.base
     if base is None:
-        numbered = f"SELECT k AS __k FROM range(1, {things + 1}) AS p(k)"  # ruff: ignore[suspicious-sql-string-construction]
-    else:
-        used = {*layout.key, *layout.stable, *layout.changing}
-        columns = [f"{ident(t)} AS {ident(n)}" for n, t in base.shared.items() if n in used]
-        columns += [f"{ident(c)} AS __b{i}" for i, (c, _) in enumerate(_births(scope, layout))]
-        numbered = ", ".join(["SELECT row_number() OVER (ORDER BY rowid) AS __k", *columns])
-        numbered += f" FROM {base.source}"
-    selects = "".join(f", {s}" for s in made.selects)
-    where = "" if len(made.wheres) == 0 else f" WHERE {' AND '.join(made.wheres)}"
-    return f"SELECT n.*{selects} FROM ({numbered}) AS n {' '.join(made.joins)}{where}"  # ruff: ignore[suspicious-sql-string-construction]
+        return with_ids(numbered(things), made)
+    used = {*layout.key, *layout.stable, *layout.changing}
+    columns = [f"{ident(t)} AS {ident(n)}" for n, t in base.shared.items() if n in used]
+    columns += [f"{ident(b.column)} AS __b{i}" for i, b in enumerate(births(scope, base))]
+    rows = ", ".join(["SELECT row_number() OVER (ORDER BY rowid) AS __k", *columns])
+    return with_ids(f"{rows} FROM {base.source}", made)
 
 
 def _dates(scope: Scope, layout: Layout, unit: Unit | None) -> list[_Filled]:
@@ -293,7 +239,7 @@ def _marks(scope: Scope, layout: Layout, count: int) -> list[_Filled]:
         column = SpineColumn(name, scope.types[name], "counts the versions of a thing from 1")
         found.append(_Filled(column, "__v"))
     for name in layout.surrogates:
-        wide = _fit(scope.types[name], count)
+        wide = fit(scope.types[name], count)
         sql = sequence(wide, count, "__pos", scope.matches.length(scope.ref(name)))
         found.append(
             _Filled(SpineColumn(name, wide, "is different in every row"), sql, counts=True)

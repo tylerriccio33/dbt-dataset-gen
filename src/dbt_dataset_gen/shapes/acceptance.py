@@ -13,7 +13,7 @@ from dbt_dataset_gen.manifest import ColumnSpec
 from dbt_dataset_gen.scope import Scope
 from dbt_dataset_gen.shapes.registry import SHAPES
 from dbt_dataset_gen.shapes.spine import NoShape, Spine, SpineColumn
-from dbt_dataset_gen.types import Family, SqlType
+from dbt_dataset_gen.types import holds
 
 
 @dataclass(frozen=True)
@@ -52,11 +52,10 @@ def shape_table(scope: Scope) -> Shaped:
         keys = key_unique_sets(scope, spine)
     except ImpossibleConstraintError:
         return _unshaped(scope, "a unique set has no column left to make it hold", rejected)
-    kept = (
-        Decision(scope.table.key, c.name, c.conclusion, (f"the table is {_role(scope)}",))
-        for c in spine.columns
-    )
-    return Shaped(spine, keys, (*rejected, *kept))
+    evidence = (f"the table is {_role(scope)}",)
+    notes = (Decision(scope.table.key, None, note, evidence) for note in spine.notes)
+    kept = (Decision(scope.table.key, c.name, c.conclusion, evidence) for c in spine.columns)
+    return Shaped(spine, keys, (*rejected, *notes, *kept))
 
 
 def _role(scope: Scope) -> str:
@@ -87,7 +86,7 @@ def _obstacle(scope: Scope, spine: Spine, column: SpineColumn) -> str | None:
 def _obstacles(scope: Scope, spine: Spine, column: SpineColumn) -> Iterator[str]:
     spec, sql_type = scope.spec(column.name), scope.types[column.name]
     source = None if column.source is None else scope.catalog.spec_of(column.source)
-    if not _holds(sql_type, column.sql_type):
+    if not holds(sql_type, column.sql_type):
         yield f"{column.sql_type.sql} values may not fit {sql_type.sql}"
     if spec.meta.is_tuned and (source is None or source.meta.generator != spec.meta.generator):
         yield "its meta chooses its values"
@@ -108,25 +107,6 @@ def _obstacles(scope: Scope, spine: Spine, column: SpineColumn) -> Iterator[str]
         yield "it must be unique"
     if scope.is_demanded(spec.name) and not column.has_enough:
         yield "another table needs its values"
-
-
-def _holds(target: SqlType, source: SqlType) -> bool:
-    """Return whether the target type holds every value of the source type unchanged."""
-    if target.sql == source.sql:
-        return True
-    if target.family == Family.STRING and source.family == Family.STRING:
-        return target.length is None or (
-            source.length is not None and source.length <= target.length
-        )
-    if target.family != source.family:
-        return False
-    if target.family == Family.INT:
-        (low, high), (least, most) = target.int_range, source.int_range
-        return low <= least and most <= high
-    if target.family == Family.DECIMAL:
-        digits = target.precision - target.scale
-        return target.scale >= source.scale and digits >= source.precision - source.scale
-    return False
 
 
 def _passes(scope: Scope, column: SpineColumn, check: str) -> bool:
