@@ -11,6 +11,8 @@ from dbt_dataset_gen.manifest import SUPPORTED_SCHEMA
 type Column = dict[str, object]
 type Test = str | tuple[str, Mapping[str, object]]
 type Spec = tuple[Column, tuple[Test, ...]]
+# A column, the tests and constraints to add to it, and why the shape gives way.
+type Rule = tuple[str, tuple[Test, ...], tuple[Mapping[str, object], ...], str]
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,20 @@ def column(
         "meta": {} if meta is None else {"dataset_gen": meta},
     }
     return spec, tests
+
+
+def with_rules(
+    specs: list[Spec],
+    name: str,
+    *,
+    tests: tuple[Test, ...] = (),
+    constraints: tuple[Mapping[str, object], ...] = (),
+) -> list[Spec]:
+    """Return the columns, with tests and constraints added to the one called `name`."""
+    return [
+        ({**c, "constraints": list(constraints)}, (*t, *tests)) if c["name"] == name else (c, t)
+        for c, t in specs
+    ]
 
 
 def _test_node(uid: str, col: str, test: Test) -> dict[str, object]:
@@ -146,6 +162,11 @@ class Data:
         """Return the single number that `sql` selects."""
         value: object = self.conn.execute(sql).fetchall()[0][0]
         return float(str(value))
+
+    def holds(self, sql: str) -> bool:
+        """Return whether the single boolean that `sql` selects is true."""
+        value: object = self.conn.execute(sql).fetchall()[0][0]
+        return bool(value)
 
     def distinct(self, table: str, name: str) -> int:
         """Return the number of distinct values in a column."""

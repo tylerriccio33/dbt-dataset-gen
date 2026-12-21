@@ -287,8 +287,11 @@ def test_history_alone_makes_its_ids(data: Data) -> None:
 
 
 def test_periodic_alone_repeats_its_ids(data: Data) -> None:
-    """Rows of a thing on dates repeat its ids, and ids of text come from their generator."""
-    dates = [column("balance_date", "date")]
+    """Rows of a thing on dates repeat its ids, and ids of text come from their generator.
+
+    A check on the date gives the shape of a periodic table no way to make its periods.
+    """
+    dates = [column("balance_date", "date", constraints=(check("balance_date > '2000-01-01'"),))]
     tables = {
         "acct_bal_dly": [column("account_id", "integer"), column("tax_id", "varchar"), *dates]
     }

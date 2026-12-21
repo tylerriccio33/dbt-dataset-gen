@@ -124,6 +124,21 @@ CASES: list[Case] = [
         "s.acct_bal_dly",
     ),
     ("acct_bal_dly_vw: acct_id bal_dt", [ACCT, BAL], "periodic", "account_balance", "s.acct_bal"),
+    # the id of the grain names the thing
+    (
+        "GL_BAL_MTHLY: GL_ACCT_ID PERIOD_END_DT BAL_AMT",
+        ["GL_ACCT: GL_ACCT_ID ACCT_NM"],
+        "periodic",
+        "gl_balance",
+        "s.GL_ACCT",
+    ),
+    (
+        "loan_mthly: loan_id mth_end_dt",
+        ["loan: loan_id curr_bal_amt"],
+        "periodic",
+        "loan",
+        "s.loan",
+    ),
     # bridges
     ("cust_acct_xref: cust_id acct_id", [ACCT, CUST], "bridge", "customer_account", None),
     ("cust_acct_x_ref: cust_id acct_id", [], "bridge", "customer_account", None),
@@ -134,6 +149,21 @@ CASES: list[Case] = [
     ("order_line: order_id sku", ["orders: order_id"], "detail", "order", "s.orders"),
     ("order_line_item: order_id line_nbr", [], "detail", "order", None),
     ("txn_dtl: txn_id amt", [TXN], "detail", "transaction", "s.txn"),
+    (
+        "order_item: order_id item_id qty",
+        ["order_header: order_id cust_id"],
+        "detail",
+        "order",
+        "s.order_header",
+    ),
+    (
+        "order_item: order_id line_id qty",
+        ["order_header: order_id cust_id"],
+        "detail",
+        "order",
+        "s.order_header",
+    ),
+    ("txn_dtl: txn_dtl_id txn_id ln_no", [TXN], "detail", "transaction", "s.txn"),
     ("txn_smry: acct_id txn_cnt", [TXN], "aggregate", "transaction", "s.txn"),
     (
         "acct_txn_smry: acct_id txn_cnt",
