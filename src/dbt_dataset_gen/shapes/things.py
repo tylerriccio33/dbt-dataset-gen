@@ -19,7 +19,7 @@ _WIDER = {
 class Made:
     """The ids that the shape makes for each thing, as parts of the SQL of `base`.
 
-    A thing is numbered `n.__k`, from 1. `selects` give its ids, after the `joins` of `n`.
+    The shape numbers a thing `n.__k`, from 1. `selects` give its ids, after the `joins` of `n`.
     """
 
     columns: list[SpineColumn] = field(default_factory=list[SpineColumn])
@@ -63,7 +63,7 @@ def numbered(count: int) -> str:
 
 
 def with_ids(things: str, made: Made) -> str:
-    """Return a query for the `things`, a query that selects `__k`, with the ids that were made."""
+    """Return a query for the `things`, a query that selects `__k`, with the ids the shape made."""
     selects = "".join(f", {s}" for s in made.selects)
     where = "" if len(made.wheres) == 0 else f" WHERE {' AND '.join(made.wheres)}"
     return f"SELECT n.*{selects} FROM ({things}) AS n {' '.join(made.joins)}{where}"  # ruff: ignore[suspicious-sql-string-construction]

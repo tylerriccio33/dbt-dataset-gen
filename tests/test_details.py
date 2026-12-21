@@ -121,7 +121,7 @@ def test_upper_case_names(data: Data) -> None:
 
 
 def test_the_header_has_another_name(data: Data) -> None:
-    """The header of the lines is found through the id of the parent."""
+    """The shape finds the header of the lines through the id of the parent."""
     header = [column("order_id", "integer"), column("cust_id", "integer")]
     lines = [column("order_id", "integer"), column("item_id", "integer"), column("qty", "integer")]
     report = data.run({"order_header": header, "order_item": lines}, counts={"order_header": 40})
@@ -152,7 +152,7 @@ def test_the_parents_ids_are_taken_from_the_header(data: Data) -> None:
 
 
 def test_without_a_base(data: Data) -> None:
-    """The parents are made: one for about each three lines."""
+    """The shape makes the parents: one for about each three lines."""
     lines = [
         column("txn_id", "integer"),
         column("line_nbr", "integer"),
@@ -247,7 +247,7 @@ def test_no_column_names_the_parent(data: Data) -> None:
 
 
 def test_a_base_without_ids(data: Data) -> None:
-    """A parent without any id cannot be pointed at."""
+    """A line cannot point at a parent without any id."""
     report = data.run({"txn": [column("memo", "varchar(20)")], "txn_dtl": DTL[1:]})
     assert report.tables["s.txn_dtl"] > 0
 
