@@ -60,6 +60,15 @@ def _failed_relationships(
 ) -> list[str]:
     failed: list[str] = []
     for col in plan.columns:
+        if col.pointer is not None:
+            child, field = ident(col.name), ident(col.pointer.target)
+            lost = (
+                f"SELECT count(*) FROM {plan.target} AS c WHERE c.{child} IS NOT NULL "  # ruff: ignore[suspicious-sql-string-construction]
+                f"AND NOT EXISTS (SELECT 1 FROM {plan.target} AS p "
+                f"WHERE CAST(p.{field} AS VARCHAR) = CAST(c.{child} AS VARCHAR))"
+            )
+            if scalar(conn, lost) > 0:
+                failed.append(f"{col.name} points to no row")
         if col.fk is not None:
             child, field = ident(col.name), ident(col.fk.field)
             orphans = (
@@ -83,4 +92,8 @@ def _column_probes(col: ColumnPlan) -> dict[str, str]:
         probes[f"{col.name} accepted_values"] = f"bool_or({c} NOT IN ({', '.join(col.accepted)}))"
     if col.sql_type.family == Family.STRING and col.sql_type.length is not None:
         probes[f"{col.name} length"] = f"max(length({c})) > {col.sql_type.length}"
+    if col.pointer is not None:
+        target = ident(col.pointer.target)
+        same = f"CAST({c} AS VARCHAR) = CAST({target} AS VARCHAR)"
+        probes[f"{col.name} points to its own row"] = f"bool_or({same})"
     return probes

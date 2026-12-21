@@ -16,29 +16,23 @@ from dbt_dataset_gen.inference.markers import (
     REPEATING,
     Marker,
     TableRole,
+    noun,
 )
 from dbt_dataset_gen.inference.names import Part, TableName, parse_name, singular
+from dbt_dataset_gen.inference.similarity import find_alike
 from dbt_dataset_gen.manifest import SourceTable
+from dbt_dataset_gen.meta import TableMeta
 from dbt_dataset_gen.types import SqlType
 
 R = TableRole
 # Which word decides if a name has several, like `acct_bal_dly_hist` or `txn_dtl_smry`.
 _ORDER = (R.PERIODIC, R.HISTORY, R.BRIDGE, R.AGGREGATE, R.DETAIL, R.LOOKUP)
-_NOUNS = {
-    R.PERIODIC: "periodic",
-    R.AGGREGATE: "an aggregate",
-    R.ENTITY: "an entity",
-    R.EVENT: "an event",
-}
 # Things with many rows of their own, although they also have codes.
 _THINGS = frozenset({"product"})
+# Roles of tables that hold the things themselves.
+_THINGS_ROLES = frozenset({R.ENTITY, R.EVENT})
 # Roles whose base can be told from the ids that the table holds.
 _BY_ID = frozenset({R.PERIODIC, R.DETAIL})
-
-
-def noun(role: TableRole) -> str:
-    """Return the role as it reads in a sentence: `a history`."""
-    return _NOUNS.get(role, f"a {role}")
 
 
 @dataclass(frozen=True)
@@ -108,11 +102,64 @@ class Roles:
 
 
 def infer_roles(
-    tables: Mapping[str, SourceTable], types: Mapping[str, Mapping[str, SqlType]]
+    tables: Mapping[str, SourceTable],
+    types: Mapping[str, Mapping[str, SqlType]],
+    counts: Mapping[str, int] | None = None,
 ) -> Roles:
-    """Return the kind of every table, from its meta, its name and its columns in that order."""
+    """Return the kind of every table, from its meta, its name and its columns in that order.
+
+    Columns that two tables share give a base to a table that the rest leaves without one.
+    `counts` holds the rows that the user asked for: a larger table makes a better base.
+    """
     subjects = [Subject(t, parse_name(t.name), types[uid]) for uid, t in tables.items()]
-    return Roles(_without_cycles({s.table.unique_id: _classify(s, subjects) for s in subjects}))
+    kinds = {s.table.unique_id: _classify(s, subjects) for s in subjects}
+    alike = _with_alike(subjects, kinds, {} if counts is None else counts)
+    return Roles(_without_cycles(alike))
+
+
+def _with_alike(
+    subjects: Sequence[Subject], kinds: Mapping[str, TableKind], counts: Mapping[str, int]
+) -> dict[str, TableKind]:
+    """Return the kinds, with a base for the tables whose columns show one."""
+    free = {s.table.unique_id for s in subjects if s.table.meta == TableMeta()}
+    fillable = {uid: k.role for uid, k in kinds.items() if uid in free and _is_fillable(k)}
+    bases = {uid for uid, k in kinds.items() if uid in free and k.role in _THINGS_ROLES}
+    alike = find_alike(subjects, fillable, bases, counts)
+    found: dict[str, TableKind] = {}
+    for uid, kind in kinds.items():
+        lost = alike.rejected.get(uid, ())
+        likeness = alike.found.get(uid)
+        if likeness is None:
+            found[uid] = replace(kind, decisions=(*kind.decisions, *lost))
+            continue
+        base = likeness.base.table
+        decision = Decision(
+            likeness.subject.table.key,
+            None,
+            f"{likeness.role}, based on {base.key}",
+            (*likeness.evidence(), *likeness.outcome()),
+        )
+        kept = tuple(d for d in kind.decisions if d.rejected)
+        entity = kinds[base.unique_id].entity if likeness.role == R.COPY else kind.entity
+        found[uid] = TableKind(
+            likeness.role,
+            kind.name,
+            entity,
+            base=base.unique_id,
+            decisions=(*kept, *lost, decision),
+        )
+    return found
+
+
+def _is_fillable(kind: TableKind) -> bool:
+    """Return whether the name leaves a table plain, or a history by its columns without a base."""
+    if kind.base is not None:
+        return False
+    said = {p.marker.role for p in kind.name.parts if not p.is_version}
+    decor = any(p.marker.decor for p in kind.name.parts)
+    if kind.role == R.HISTORY:
+        return R.HISTORY not in said
+    return kind.role in _THINGS_ROLES and not decor
 
 
 def _classify(subject: Subject, subjects: Sequence[Subject]) -> TableKind:

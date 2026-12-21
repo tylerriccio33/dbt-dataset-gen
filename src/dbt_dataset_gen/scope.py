@@ -71,12 +71,16 @@ class Scope:
         return self.catalog.spec_of(self.ref(name))
 
     def needs_value(self, name: str) -> bool:
-        """Return whether a column may not be NULL: an id, the key of a lookup or by its tests."""
+        """Return whether a column may not be NULL: an id, the key of a lookup or by its tests.
+
+        An id like `parent_acct_id`, which refers to another by its name, may be NULL.
+        """
         lookup = self.kind.lookup
         if lookup is not None and name in lookup.keys:
             return True
         spec = self.spec(name)
-        return spec.not_null or spec.primary_key or is_id(name)
+        is_own = is_id(name) and self.matches.pointer(self.ref(name)) is None
+        return spec.not_null or spec.primary_key or is_own
 
     def is_referenced(self, name: str) -> bool:
         """Return whether the relationship of a column in some table refers to this column."""

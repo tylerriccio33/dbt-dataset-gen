@@ -11,7 +11,7 @@ from enum import IntEnum
 from operator import itemgetter
 
 from dbt_dataset_gen.inference.history import LOADS
-from dbt_dataset_gen.inference.vocabulary import LIFECYCLES
+from dbt_dataset_gen.inference.vocabulary import LIFECYCLES, PERIOD_WORDS
 from dbt_dataset_gen.inference.words import normalize
 from dbt_dataset_gen.scope import Scope
 from dbt_dataset_gen.sequences import fit_length
@@ -44,11 +44,6 @@ _COARSE = {
     "yyyymm": Step.MONTH, "quarter": Step.QUARTER, "quarterly": Step.QUARTER,
     "year": Step.YEAR, "yearly": Step.YEAR, "annual": Step.YEAR,
 }  # fmt: skip
-_STRONG = frozenset({
-    "period", "snapshot", "snap", "business", "bus", "reporting", "report", "rpt", "eod", "eom",
-    "asof", "fiscal", "calendar", "cal", "yyyymm", "yyyymmdd", "weekday", "wkday",
-    *_COARSE,
-})  # fmt: skip
 _ENDS = frozenset({"start", "begin", "beginning", "first", "opening"})
 _BUSINESS = frozenset({"business", "bus", "weekday", "wkday", "busday"})
 _DATE_TAIL = frozenset({"date", "day", "month", "year", "period", "datetime", "timestamp", "time"})
@@ -109,7 +104,7 @@ def _rank(scope: Scope, name: str) -> int | None:
     """Return how likely a column holds the period: 0 for names that say so, None for no chance."""
     words, sql_type = _words(name), scope.types[name]
     joined = normalize(name)
-    is_strong = not _STRONG.isdisjoint(words) or "as_of" in joined
+    is_strong = not PERIOD_WORDS.isdisjoint(words) or "as_of" in joined
     if sql_type.family in _DATES:
         return 0 if is_strong else (None if not _LIFECYCLE.isdisjoint(words) else 1)
     is_dated = not _DATE_TAIL.isdisjoint(words) or ("period" in words and "code" in words)

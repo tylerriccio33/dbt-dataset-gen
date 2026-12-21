@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from math import ceil
 
 from dbt_dataset_gen.catalog import Ref
+from dbt_dataset_gen.inference.vocabulary import ROLE_WORDS
 from dbt_dataset_gen.scope import Scope
 from dbt_dataset_gen.sequences import peer_values, sequence
 from dbt_dataset_gen.shapes.layout import is_key, is_surrogate
@@ -31,12 +32,6 @@ _SPARE = 2
 _MADE_MIN = 3
 _PAIR = 2
 _RIGHT_MORE = 1.1
-# Words that say which part an id plays, in front of the name of the thing: `related_party_id`.
-_PARTS = frozenset({
-    "related", "parent", "child", "primary", "secondary", "from", "to", "source", "src",
-    "target", "tgt", "linked", "joint", "other", "owner", "master", "sub", "left", "right",
-    "first", "second", "new", "old", "prior", "previous", "next", "associated",
-})  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -171,7 +166,7 @@ def _home(scope: Scope, name: str) -> tuple[str, Ref | None]:
         return scope.catalog.label((rel.parent, rel.field)), (rel.parent, rel.field)
     meaning = scope.matches.names[scope.ref(name)]
     words = meaning.split("_")
-    while len(words) > _PAIR and words[0] in _PARTS:
+    while len(words) > _PAIR and words[0] in ROLE_WORDS:
         words = words[1:]
     stem = "_".join(words)
     for candidate in dict.fromkeys((meaning, stem)):

@@ -2,14 +2,15 @@
 
 from collections.abc import Mapping
 
+from dbt_dataset_gen.catalog import Ref
 from dbt_dataset_gen.checks import is_checked
 from dbt_dataset_gen.codelists import code_literals, codes_for, has_accepted
-from dbt_dataset_gen.columns import ColumnPlan, Draft, Flag, ForeignKey, Peer, Role
+from dbt_dataset_gen.columns import ColumnPlan, Draft, Flag, ForeignKey, Peer, Pointer, Role
 from dbt_dataset_gen.decisions import Decision
 from dbt_dataset_gen.errors import ImpossibleConstraintError, RepeatingIdWarning
 from dbt_dataset_gen.inference.code_values import KNOWN_CODES
 from dbt_dataset_gen.inference.codes import key_stem, label_stem, number_codes
-from dbt_dataset_gen.inference.roles import noun
+from dbt_dataset_gen.inference.markers import noun
 from dbt_dataset_gen.inference.words import is_code, is_flag, is_id, is_rare_event
 from dbt_dataset_gen.keys import Keys
 from dbt_dataset_gen.labels import Label, plan_label
@@ -26,7 +27,9 @@ from dbt_dataset_gen.types import Family
 # How often a date like `close_dt` is NULL, at least: most accounts are still open.
 _RARE_NULL_RATE = 0.7
 # Columns that never take the values of a namesake.
-_OWN_VALUES = frozenset({Role.FLAG, Role.LABEL})
+_OWN_VALUES = frozenset({Role.FLAG, Role.LABEL, Role.POINTER})
+# How often an id that points to an earlier row is NULL, at least: most rows have no parent.
+_POINTER_NULL_RATE = 0.8
 
 
 def draft(
@@ -47,12 +50,14 @@ def draft(
         traits = (*traits, described)
         role = role if label is None else Role.LABEL
     fk, fk_pool = _foreign_key(scope, spec, accepted, unique=role == Role.UNIQUE)
-    numbered = spec.name in keys.partitions
-    declared = fk is not None or accepted is not None or numbered
+    declared = fk is not None or accepted is not None or spec.name in keys.partitions
     peer, sharing = (None, None) if declared or role in _OWN_VALUES else _peer(scope, spec, role)
-    not_null = scope.needs_value(spec.name) or spec.name in keys.not_null
-    # A description is NULL only where its code is.
-    null_rate, gaps = (0.0, None) if not_null or label is not None else _null_rate(scope, spec)
+    pointer = _pointer(scope, spec) if role == Role.POINTER else None
+    not_null = pointer is None and (scope.needs_value(spec.name) or spec.name in keys.not_null)
+    # A description is NULL only where its code is, and a pointer gets its NULLs last.
+    null_rate, gaps = (
+        _null_rate(scope, spec) if not not_null and label is None and pointer is None else (0, None)
+    )
     return Draft(
         spec=spec,
         sql_type=sql_type,
@@ -72,8 +77,39 @@ def draft(
         label=label,
         is_checked=is_checked(scope.table, spec.name),
         is_demanded=scope.is_demanded(spec.name),
-        decisions=tuple(d for d in (*traits, sharing, gaps) if d is not None),
+        decisions=tuple(
+            d for d in (_unreferenced(scope, spec), *traits, sharing, gaps) if d is not None
+        ),
+        pointer=pointer,
+        differs=_partner(scope, spec),
     )
+
+
+def _pointer(scope: Scope, spec: ColumnSpec) -> Pointer:
+    """Return the column of another row that a column points to, and how often it is NULL."""
+    reference = scope.matches.references[scope.ref(spec.name)]
+    rate = spec.meta.null_rate
+    if rate is None:
+        rate = 0.0 if scope.null_rate == 0 else max(scope.null_rate, _POINTER_NULL_RATE)
+    return Pointer(reference.home[1], rate)
+
+
+def _partner(scope: Scope, spec: ColumnSpec) -> str | None:
+    """Return the column whose ids a column must differ from: `from_acct_id` for `to_acct_id`."""
+    ours = scope.matches.pointer(scope.ref(spec.name))
+    if ours is None or ours.partner is None or ours.is_self:
+        return None
+    theirs = scope.matches.pointer(scope.ref(ours.partner))
+    return None if theirs is None else ours.partner
+
+
+def _unreferenced(scope: Scope, spec: ColumnSpec) -> Decision | None:
+    """Return why an id keeps its usual values although its name ends in the id of a home."""
+    reference = scope.matches.references.get(scope.ref(spec.name))
+    if reference is None or reference.obstacle is None:
+        return None
+    label = scope.catalog.label(reference.home)
+    return _decide(scope, spec, f"does not refer to {label}", reference.obstacle, rejected=True)
 
 
 def _require_room(scope: Scope, spec: ColumnSpec, accepted: tuple[str, ...] | None) -> None:
@@ -104,7 +140,8 @@ def _role(
     if spec.relationship is not None or spec.accepted_values is not None or name in keys.partitions:
         return Role.PLAIN, None
     if is_id(name):
-        return _id_role(scope, spec)
+        found = _pointer_role(scope, spec)
+        return _id_role(scope, spec) if found is None else found
     reason = _why_code(scope, spec, pairs)
     if reason is not None:
         role, conclusion, why = Role.CODE, "a short list of codes", reason
@@ -176,6 +213,15 @@ def _obstacle(scope: Scope, spec: ColumnSpec) -> str | None:
     return "another table needs its values" if scope.is_demanded(spec.name) else None
 
 
+def _pointer_role(scope: Scope, spec: ColumnSpec) -> tuple[Role, Decision] | None:
+    """Return `POINTER` for an id like `parent_acct_id` in `acct`, which names another row."""
+    pointer = scope.matches.pointer(scope.ref(spec.name))
+    if pointer is None or not pointer.is_self:
+        return None
+    evidence = (f"its name ends in {pointer.home[1]}", pointer.part)
+    return Role.POINTER, _decide(scope, spec, "points to an earlier row", *evidence)
+
+
 def _id_role(scope: Scope, spec: ColumnSpec) -> tuple[Role, Decision]:
     """Return `UNIQUE` for the id of the table itself, unless metadata or its type prevents it."""
     table, sql_type, ref = scope.table, scope.types[spec.name], scope.ref(spec.name)
@@ -192,9 +238,7 @@ def _id_role(scope: Scope, spec: ColumnSpec) -> tuple[Role, Decision]:
         why = f"the table is {kind}" if repeats else "it is part of a composite key"
         return role, _decide(scope, spec, "repeats", why)
     if owned is None and not (demanded or checked):
-        own = own_id(scope.catalog, ref)
-        home = scope.catalog.label(scope.matches.namesakes(ref)[0])
-        why = f"its home is {home}" if own is None else f"the table has its own id, {own}"
+        why = _elsewhere(scope, ref)
         return Role.FOREIGN, _decide(scope, spec, "points to another table, so it repeats", why)
     if owned is None and not demanded:
         why = "a check constraint limits its values"
@@ -210,6 +254,16 @@ def _id_role(scope: Scope, spec: ColumnSpec) -> tuple[Role, Decision]:
     )
     scope.warnings.append(RepeatingIdWarning(f"{table.key}.{spec.name} is not unique: {reason}"))
     return role, _decide(scope, spec, "not unique", reason, rejected=True)
+
+
+def _elsewhere(scope: Scope, ref: Ref) -> str:
+    """Return why an id points to another table."""
+    pointer = scope.matches.pointer(ref)
+    if pointer is not None:
+        return f"its name ends in {scope.catalog.label(pointer.home)}; {pointer.part}"
+    own = own_id(scope.catalog, ref)
+    home = scope.catalog.label(scope.matches.namesakes(ref)[0])
+    return f"its home is {home}" if own is None else f"the table has its own id, {own}"
 
 
 def _null_rate(scope: Scope, spec: ColumnSpec) -> tuple[float, Decision | None]:
@@ -256,6 +310,15 @@ def _peer(scope: Scope, spec: ColumnSpec, role: Role) -> tuple[Peer | None, Deci
     """Return the column to share values with, if the metadata lets the two agree."""
     sql_type, ref = scope.types[spec.name], scope.ref(spec.name)
     peer = scope.matches.peer(ref, scope.earlier)
+    pointer = scope.matches.pointer(ref)
+    if pointer is not None:
+        if pointer.home[0] not in scope.earlier:
+            label = scope.catalog.label(pointer.home)
+            why = "it comes later, since putting it first would form a cycle"
+            return None, _decide(
+                scope, spec, f"does not take values from {label}", why, rejected=True
+            )
+        peer = pointer.home
     if peer is None or sql_type.family == Family.BOOL:
         return None, None
     label = scope.catalog.label(peer)
@@ -267,7 +330,9 @@ def _peer(scope: Scope, spec: ColumnSpec, role: Role) -> tuple[Peer | None, Deci
         return None, _decide(scope, spec, f"does not share {label}", why, rejected=True)
     home = scope.matches.namesakes(ref)[0]
     evidence = [scope.matches.advantage(peer, ref)]
-    if home not in {peer, ref}:
+    if pointer is not None:
+        evidence = [f"its name ends in {pointer.home[1]}", pointer.part]
+    elif home not in {peer, ref}:
         evidence.append(f"its home {scope.catalog.label(home)} is written later")
     table = scope.catalog.tables[peer[0]]
     values = peer_values(qualified(table.schema, table.identifier), peer[1], sql_type)

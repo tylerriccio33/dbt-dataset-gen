@@ -37,6 +37,14 @@ class ForeignKey:
 
 
 @dataclass(frozen=True)
+class Pointer:
+    """Another row of the same table, by its `target` column, or NULL at the `null_rate`."""
+
+    target: str
+    null_rate: float
+
+
+@dataclass(frozen=True)
 class ColumnPlan:
     """The SQL that generates a column.
 
@@ -44,7 +52,8 @@ class ColumnPlan:
     candidate value, and `unique_sql` replaces it where it would repeat. With a `partition`,
     `unique_sql` counts up for each combination of those columns. `label_sql` describes another
     column once its final values are there. The values of a column that `is_spined` come from the
-    spine of the table.
+    spine of the table. A `pointer` holds the value of `target` in an earlier row, once the
+    rows are final. A column `differs` from another one in each row where it can.
     """
 
     name: str
@@ -60,6 +69,8 @@ class ColumnPlan:
     unique_sql: str | None = None
     label_sql: str | None = None
     is_spined: bool = False
+    pointer: Pointer | None = None
+    differs: str | None = None
 
     @property
     def is_numbered(self) -> bool:
@@ -77,6 +88,7 @@ class Role(Enum):
     CODE = auto()
     LABEL = auto()
     FLAG = auto()
+    POINTER = auto()
 
 
 @dataclass(frozen=True)
@@ -123,6 +135,8 @@ class Draft:
     is_checked: bool
     is_demanded: bool
     decisions: tuple[Decision, ...]
+    pointer: Pointer | None = None
+    differs: str | None = None
 
     @property
     def pool(self) -> str:
@@ -146,8 +160,13 @@ class Values:
 
 
 def plan_column(draft: Draft) -> ColumnPlan:
-    """Return the SQL that meets the requirements in `draft`."""
+    """Return the SQL that meets the requirements in `draft`.
+
+    A pointer stays NULL until the table is final, since only then the earlier rows exist.
+    """
     values = _values(draft)
+    if draft.pointer is not None:
+        values = Values(f"earlier row of {draft.pointer.target}", "NULL")
     expr = values.expr
     if draft.null_rate > 0:
         expr = f"CASE WHEN random() < {draft.null_rate!r} THEN NULL ELSE {expr} END"
@@ -164,6 +183,8 @@ def plan_column(draft: Draft) -> ColumnPlan:
         partition=draft.partition,
         unique_sql=values.unique_sql,
         label_sql=None if draft.label is None else draft.label.sql,
+        pointer=draft.pointer,
+        differs=draft.differs,
     )
 
 

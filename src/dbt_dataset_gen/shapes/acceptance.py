@@ -7,7 +7,7 @@ from dbt_dataset_gen.checks import all_checks, excludes_negatives, excludes_null
 from dbt_dataset_gen.codelists import fitting_values
 from dbt_dataset_gen.decisions import Decision
 from dbt_dataset_gen.errors import ImpossibleConstraintError
-from dbt_dataset_gen.inference.roles import noun
+from dbt_dataset_gen.inference.markers import noun
 from dbt_dataset_gen.keys import Keys, key_unique_sets
 from dbt_dataset_gen.manifest import ColumnSpec
 from dbt_dataset_gen.scope import Scope

@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 
 from dbt_dataset_gen.catalog import Catalog
 from dbt_dataset_gen.checks import all_checks
-from dbt_dataset_gen.columns import ColumnPlan, plan_column
+from dbt_dataset_gen.columns import ColumnPlan, Draft, plan_column
 from dbt_dataset_gen.decisions import Decision, DecisionLog
 from dbt_dataset_gen.drafting import draft, spined
 from dbt_dataset_gen.errors import (
@@ -75,7 +75,8 @@ def plan(
     types = {
         uid: {c.name: resolve_type(t, c, warnings) for c in t.columns} for uid, t in by_id.items()
     }
-    catalog = Catalog(by_id, types, infer_roles(by_id, types), counts, fixed)
+    roles = infer_roles(by_id, types, {uid: counts[uid] for uid in fixed})
+    catalog = Catalog(by_id, types, roles, counts, fixed)
     declared = topological_order(declared_parents(by_id.values()))
     scope = Scope(catalog, match_columns(catalog, declared), "", {}, warnings, null_rate)
     sizes, sized = size_tables(scope)
@@ -84,7 +85,7 @@ def plan(
     log = DecisionLog() if log is None else log
     plans: list[TablePlan] = []
     earlier: dict[str, Written] = {}
-    for uid in topological_order(add_soft_parents(catalog, scope.matches.homes)):
+    for uid in topological_order(add_soft_parents(catalog, scope.matches)):
         scope = replace(scope, uid=uid, earlier=earlier)
         log.add(*scope.kind.decisions, sized.get(uid), *_guessed_types(scope))
         plans.append(_plan_table(scope, log))
@@ -210,14 +211,28 @@ def _plan_table(scope: Scope, log: DecisionLog) -> TablePlan:
     shaped = shape_table(scope)
     log.add(*shaped.decisions)
     spine, pairs = shaped.spine, find_pairs(scope)
-    columns: list[ColumnPlan] = []
+    drafts: dict[str, Draft] = {}
+    plans: dict[str, ColumnPlan] = {}
     for index, spec in enumerate(table.columns):
         if spine is not None and spec.name in spine.names:
-            columns.append(spined(scope, spec, spine))
+            plans[spec.name] = spined(scope, spec, spine)
         else:
-            drafted = draft(scope, index, spec, shaped.keys, pairs)
-            log.add(*drafted.decisions)
-            columns.append(plan_column(drafted))
+            drafts[spec.name] = draft(scope, index, spec, shaped.keys, pairs)
+    for index, spec in enumerate(table.columns):
+        pointer = drafts[spec.name].pointer if spec.name in drafts else None
+        why = None if pointer is None else _unpointable(drafts, pointer.target)
+        if why is not None:
+            matches = scope.matches.without(scope.ref(spec.name), why)
+            drafts[spec.name] = draft(
+                replace(scope, matches=matches), index, spec, shaped.keys, pairs
+            )
+    columns: list[ColumnPlan] = []
+    for spec in table.columns:
+        if spec.name in plans:
+            columns.append(plans[spec.name])
+        else:
+            log.add(*drafts[spec.name].decisions)
+            columns.append(plan_column(drafts[spec.name]))
     pks = [c.name for c in table.columns if c.primary_key]
     ordered = order_dates(columns, {c.name for c in table.columns if c.meta.fakeit is not None})
     log.add(*(_ordering_decision(table, o) for o in ordered))
@@ -238,6 +253,17 @@ def _plan_table(scope: Scope, log: DecisionLog) -> TablePlan:
         orderings=tuple(after.items()),
         spine=spine,
     )
+
+
+def _unpointable(drafts: Mapping[str, Draft], target: str) -> str | None:
+    """Return why rows cannot point to earlier rows by `target`, if they cannot.
+
+    The target must be distinct and never NULL, so that no row points to itself or to a cycle.
+    A target from a spine counts as neither.
+    """
+    found = drafts.get(target)
+    is_key = found is not None and found.is_unique and found.not_null and len(found.partition) == 0
+    return None if is_key else f"{target} may repeat or be NULL"
 
 
 def _ordering_decision(table: SourceTable, ordering: Ordering) -> Decision:

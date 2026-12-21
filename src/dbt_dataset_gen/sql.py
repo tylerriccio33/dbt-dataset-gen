@@ -115,7 +115,51 @@ def final_select(plan: TablePlan, rows: int) -> str:
         f"SELECT *, row_number() OVER (ORDER BY __row) AS __pos FROM (SELECT * FROM {STAGE} "  # ruff: ignore[suspicious-sql-string-construction]
         f"{first if plan.spine is not None else ''} ORDER BY __row LIMIT {rows})"
     )
-    return f"SELECT {exprs} FROM ({ranked})"  # ruff: ignore[suspicious-sql-string-construction]
+    return f"SELECT __pos, {exprs} FROM ({ranked})"  # ruff: ignore[suspicious-sql-string-construction]
+
+
+def pointer_updates(plan: TablePlan) -> list[str]:
+    """Return statements that point each pointer at an earlier final row, or leave it NULL.
+
+    The first row has no earlier one. A value that the column cannot hold stays NULL.
+    """
+    found: list[str] = []
+    for col in plan.columns:
+        if col.pointer is None:
+            continue
+        name, target = ident(col.name), ident(col.pointer.target)
+        value = f"TRY_CAST(p.v AS {col.sql_type.sql})"
+        if col.sql_type.length is not None:
+            value = (
+                f"CASE WHEN length(CAST(p.v AS VARCHAR)) <= {col.sql_type.length} THEN {value} END"
+            )
+        pick = (
+            f"CASE WHEN __pos > 1 AND random() >= {col.pointer.null_rate!r} "
+            "THEN 1 + CAST(floor(random() * (__pos - 1)) AS BIGINT) END"
+        )
+        found.append(
+            f"CREATE OR REPLACE TEMP TABLE {FINAL} AS SELECT c.* EXCLUDE (__pick) "  # ruff: ignore[suspicious-sql-string-construction]
+            f"REPLACE ({value} AS {name}) FROM (SELECT *, {pick} AS __pick FROM {FINAL}) AS c "
+            f"LEFT JOIN (SELECT __pos AS __at, {target} AS v FROM {FINAL}) AS p "
+            "ON p.__at = c.__pick"
+        )
+    return found
+
+
+def partner_updates(plan: TablePlan) -> list[str]:
+    """Return UPDATEs that give a column another value of its pool where it equals its partner."""
+    found: list[str] = []
+    for index, col in enumerate(plan.columns):
+        if col.differs is None or col.pool is None:
+            continue
+        name, pool = ident(col.name), f"p.{pool_name(index)}"
+        step = f"CAST(floor(random() * (len({pool}) - 1)) AS BIGINT)"
+        found.append(
+            f"UPDATE {FINAL} SET {name} = {pool}[1 + (list_position({pool}, {FINAL}.{name}) "  # ruff: ignore[suspicious-sql-string-construction]
+            f"+ {step}) % len({pool})] FROM {POOLS} AS p "
+            f"WHERE {FINAL}.{name} = {FINAL}.{ident(col.differs)} AND len({pool}) > 1"
+        )
+    return found
 
 
 def latest(names: Sequence[str]) -> str:

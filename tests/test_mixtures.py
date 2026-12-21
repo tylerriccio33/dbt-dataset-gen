@@ -19,7 +19,8 @@ AFFIXES = ("{}", "{}_hist", "{}_lkp", "ref_{}", "{}_dly", "stg_{}", "{}_bkp", "c
            "{}_dtl", "{}_smry", "LKP_{}", "fact_{}", "{}_summary", "{}s", "{}_vw", "{}_scd",
            "{}_audit", "{}_hist_vw", "STG_{}_HIST", "{}_bkp_2024", "{}_bal_dly", "{}_mthly",
            "{}_eod", "{}_snap", "dly_{}", "daily_{}_rate", "GL_{}_MTHLY", "{}_xref", "{}_map",
-           "{}_rel", "{}_assoc", "{}_brdg", "{}_line", "{}_item", "{}_ln", "{}_detail")  # fmt: skip
+           "{}_rel", "{}_assoc", "{}_brdg", "{}_line", "{}_item", "{}_ln", "{}_detail",
+           "{}_curr", "crm_{}", "{}_extract", "wrk_{}", "{}_FINAL", "{}_t2")  # fmt: skip
 NAMES = ("{}_id", "{}_cd", "{}_code", "{}_desc", "{}_nm", "{}_key", "{}", "id", "cd", "desc",
          "code_type", "code", "eff_dt", "end_dt", "curr_ind", "bal_amt", "line_no", "load_ts",
          "{}_DESC", "acct_typ_cd", "acct_typ_desc", "name", "valid_from", "valid_to",
@@ -29,7 +30,8 @@ NAMES = ("{}_id", "{}_cd", "{}_code", "{}_desc", "{}_nm", "{}_key", "{}", "id", 
          "period_end_dt", "mth_end_dt", "rpt_dt", "yr_mth", "period_cd", "ccy_cd", "line_nbr",
          "ln_no", "seq_nbr", "item_nbr", "line_id", "{}_dtl_id", "related_{}_id", "{}_xref_id",
          "net_chg_amt", "pnl_amt", "int_rt", "curr_bal_amt", "ledger_bal", "position_amt",
-         "rel_typ_cd", "tot_amt")  # fmt: skip
+         "rel_typ_cd", "tot_amt", "orig_{}_id", "parent_{}_id", "from_{}_id", "to_{}_id",
+         "dr_{}_id", "cr_{}_id", "prev_{}_id", "parent_id", "ORIG_{}_ID", "mgr_{}_id")  # fmt: skip
 TYPES = ("integer", "varchar", "varchar(1)", "varchar(3)", "char(4)", "decimal(4,1)", "tinyint",
          "date", "timestamp", "boolean", "bigint", None, "decimal(12,2)", "varchar(10)", "double",
          "smallint", "timestamptz", "varchar(6)")  # fmt: skip

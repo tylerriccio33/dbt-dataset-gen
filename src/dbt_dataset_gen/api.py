@@ -29,6 +29,8 @@ from dbt_dataset_gen.sql import (
     ident,
     label_updates,
     order_updates,
+    partner_updates,
+    pointer_updates,
     pool_name,
     reorder_updates,
     scalar,
@@ -147,7 +149,7 @@ def _generate_table(
         collected.append(CheckConstraintWarning(msg))
     _build_final(conn, table_plan, count)
     names = ", ".join(ident(c.name) for c in table_plan.columns)
-    insert = f"INSERT INTO {table_plan.target} ({names}) SELECT {names} FROM {FINAL}"  # ruff: ignore[suspicious-sql-string-construction]
+    insert = f"INSERT INTO {table_plan.target} ({names}) SELECT {names} FROM {FINAL} ORDER BY __pos"  # ruff: ignore[suspicious-sql-string-construction]
     execute(conn, insert)
     execute(conn, f"DROP TABLE {STAGE}")
     execute(conn, f"DROP TABLE {FINAL}")
@@ -227,8 +229,14 @@ def _build_final(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, count: 
     """Build the final rows from the staged ones.
 
     Numbering replaces staged dates, so dates that follow a numbered one may move again. Codes
-    get their descriptions last.
+    get their descriptions, and pointers their earlier rows, last.
     """
     execute(conn, f"CREATE OR REPLACE TEMP TABLE {FINAL} AS {final_select(table_plan, count)}")
-    for update in [*reorder_updates(table_plan), *label_updates(table_plan)]:
+    updates = [
+        *reorder_updates(table_plan),
+        *label_updates(table_plan),
+        *pointer_updates(table_plan),
+        *partner_updates(table_plan),
+    ]
+    for update in updates:
         execute(conn, update)

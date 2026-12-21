@@ -21,6 +21,19 @@ class TableRole(StrEnum):
 
 
 R = TableRole
+_NOUNS = {
+    R.PERIODIC: "periodic",
+    R.AGGREGATE: "an aggregate",
+    R.ENTITY: "an entity",
+    R.EVENT: "an event",
+}
+
+
+def noun(role: TableRole) -> str:
+    """Return the role as it reads in a sentence: `a history`."""
+    return _NOUNS.get(role, f"a {role}")
+
+
 # Tables that say something about a thing whose own rows live in another table.
 DERIVED = frozenset({R.COPY, R.HISTORY, R.PERIODIC, R.BRIDGE, R.DETAIL, R.AGGREGATE})
 # Tables with several rows for the same thing.
