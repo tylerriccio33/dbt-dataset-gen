@@ -152,7 +152,7 @@ def _anchor(unit: Unit, births: Sequence[Birth]) -> str:
     days = f"CAST({DEFAULT_DAYS} + hash(__k) % {DEFAULT_DAYS} AS INTEGER)"
     if unit == Unit.DAY:
         fallback, today = f"current_date - {days}", "current_date"
-        known = [_day(b) for b in births]
+        known = [first_day(b) for b in births]
     else:
         fallback, today = f"CAST(current_date - {days} AS TIMESTAMP)", NOW
         known = [f"CAST({ident(b.column)} AS TIMESTAMP)" for b in births]
@@ -165,7 +165,7 @@ def birth() -> str:
     return "CAST(__anchor AS TIMESTAMP) - to_days(CAST(1 + hash(__k, 3) % 365 AS INTEGER))"
 
 
-def _day(birth: Birth) -> str:
+def first_day(birth: Birth) -> str:
     """Return SQL for the first day on or after a birth."""
     column = ident(birth.column)
     if birth.family == Family.DATE:

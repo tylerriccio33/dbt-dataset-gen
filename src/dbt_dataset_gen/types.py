@@ -230,3 +230,22 @@ def _bare(base: str) -> SqlType | None:
     if base in _FLOATS:
         return SqlType(Family.FLOAT, _FLOATS[base])
     return _SIMPLE.get(base)
+
+
+def holds(target: SqlType, source: SqlType) -> bool:
+    """Return whether the target type holds every value of the source type unchanged."""
+    if target.sql == source.sql:
+        return True
+    if target.family == Family.STRING and source.family == Family.STRING:
+        return target.length is None or (
+            source.length is not None and source.length <= target.length
+        )
+    if target.family != source.family:
+        return False
+    if target.family == Family.INT:
+        (low, high), (least, most) = target.int_range, source.int_range
+        return low <= least and most <= high
+    if target.family == Family.DECIMAL:
+        digits = target.precision - target.scale
+        return target.scale >= source.scale and digits >= source.precision - source.scale
+    return False

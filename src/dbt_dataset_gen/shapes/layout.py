@@ -10,6 +10,7 @@ from dbt_dataset_gen.manifest import ColumnSpec
 from dbt_dataset_gen.scope import Scope
 from dbt_dataset_gen.shapes.sharing import Base, find_base
 from dbt_dataset_gen.shapes.spine import NoShape
+from dbt_dataset_gen.shapes.timeline import Birth
 from dbt_dataset_gen.types import Family
 
 _DATES = frozenset({Family.DATE, Family.TIMESTAMP})
@@ -61,6 +62,18 @@ def is_birth(name: str) -> bool:
     return not _BIRTH.isdisjoint(words) and ROW_ENDS.isdisjoint(words)
 
 
+def births(scope: Scope, base: Base | None) -> list[Birth]:
+    """Return the dates of the base before which a thing has no row, with their types."""
+    if base is None:
+        return []
+    types = scope.catalog.types[base.uid]
+    return [
+        Birth(c.name, types[c.name].family)
+        for c in scope.catalog.tables[base.uid].columns
+        if types[c.name].family in _DATES and is_birth(c.name)
+    ]
+
+
 def find_layout(scope: Scope, *, sizing: bool = False) -> Layout | NoShape:
     """Return what each column does, or why the table has no versions of things.
 
@@ -76,8 +89,8 @@ def find_layout(scope: Scope, *, sizing: bool = False) -> Layout | NoShape:
     begin, loads = _begin(scope, found, shared)
     used = {*found.ends[:1], *loads, *found.flags, *found.counters, *shared}
     used |= set() if begin is None else {begin}
-    keyed = [c.name for c in scope.table.columns if c.name not in used and _is_key(scope, c.name)]
-    surrogates = tuple(n for n in keyed if _is_surrogate(scope, scope.spec(n)))
+    keyed = [c.name for c in scope.table.columns if c.name not in used and is_key(scope, c.name)]
+    surrogates = tuple(n for n in keyed if is_surrogate(scope, scope.spec(n)))
     own = tuple(n for n in keyed if n not in surrogates)
     key = _key(base, own, scope, sizing=sizing)
     if isinstance(key, NoShape):
@@ -111,12 +124,12 @@ def _begin(
     return (others[0] if len(others) > 0 else None), ()
 
 
-def _is_key(scope: Scope, name: str) -> bool:
+def is_key(scope: Scope, name: str) -> bool:
     """Return whether a column may identify things or rows: an id of a type that counts."""
     return normalize(name).split("_")[-1] in _KEYS and scope.types[name].family in _KEY_TYPES
 
 
-def _is_surrogate(scope: Scope, spec: ColumnSpec) -> bool:
+def is_surrogate(scope: Scope, spec: ColumnSpec) -> bool:
     """Return whether an id is of the row and not of the thing: `acct_hist_id`, `acct_sk`."""
     *stem, last = normalize(spec.name).split("_")
     if spec.unique or spec.primary_key or last in _NUMBERS_ROWS:

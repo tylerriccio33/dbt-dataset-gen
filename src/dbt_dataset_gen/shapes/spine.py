@@ -43,6 +43,7 @@ class Spine:
     - `grain`: the columns that the shape is pointless without.
     - `keys`: sets of columns whose values are distinct in every prefix of the rows, never NULL.
     - `reads`: the ids of the tables that the query reads.
+    - `notes`: what the report says about the table as a whole, like how it sized its rows.
     """
 
     label: str
@@ -51,6 +52,7 @@ class Spine:
     grain: frozenset[str]
     keys: tuple[frozenset[str], ...] = ()
     reads: frozenset[str] = frozenset()
+    notes: tuple[str, ...] = ()
 
     @property
     def names(self) -> frozenset[str]:
