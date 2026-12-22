@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from dbt_dataset_gen.inference.markers import TableRole
 from dbt_dataset_gen.scope import Scope
-from dbt_dataset_gen.shapes import bridges, copies, details, histories, lookup, periodic
+from dbt_dataset_gen.shapes import bridges, copies, details, histories, lookup, periodic, totals
 from dbt_dataset_gen.shapes.spine import NoShape, Spine
 
 
@@ -23,6 +23,7 @@ class Shape:
 
 
 SHAPES: Mapping[TableRole, Shape] = {
+    TableRole.AGGREGATE: Shape(totals.rows, totals.spine),
     TableRole.BRIDGE: Shape(bridges.rows, bridges.spine),
     TableRole.COPY: Shape(copies.rows, copies.spine),
     TableRole.HISTORY: Shape(histories.rows, histories.spine),

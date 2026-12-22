@@ -18,6 +18,10 @@ DTL: list[Spec] = [
 ]
 
 
+# Transactions are events, so `--rows` alone would give five times as many.
+HUNDRED = {"txn": 100}
+
+
 def broken(
     data: Data, table: str = "txn_dtl", parent: str = "txn_id", line: str = "line_nbr"
 ) -> dict[str, float]:
@@ -42,7 +46,7 @@ def sizes(data: Data, table: str = "txn_dtl", parent: str = "txn_id") -> list[in
 
 def test_lines_of_each_transaction(data: Data) -> None:
     """Every transaction has lines that count from 1, most have few, and a few have many."""
-    report = data.run({"txn": TXN, "txn_dtl": DTL})
+    report = data.run({"txn": TXN, "txn_dtl": DTL}, counts=HUNDRED)
     assert report.tables["s.txn_dtl"] == 300
     assert broken(data) == {"does not start at 1": 0, "has a gap": 0, "repeats a number": 0}
     found = sizes(data)
@@ -90,7 +94,7 @@ SIZES = [
 @pytest.mark.parametrize(("rows", "parents", "expected"), SIZES)
 def test_rows_that_the_user_asks_for(data: Data, rows: int, parents: int, expected: int) -> None:
     """The count wins exactly: fewer lines than parents give each of the first parents one line."""
-    report = data.run({"txn": TXN, "txn_dtl": DTL}, counts={"txn_dtl": rows})
+    report = data.run({"txn": TXN, "txn_dtl": DTL}, counts={**HUNDRED, "txn_dtl": rows})
     assert report.tables["s.txn_dtl"] == expected
     if rows > 0:
         assert data.distinct("txn_dtl", "txn_id") == parents
@@ -101,7 +105,7 @@ def test_rows_that_the_user_asks_for(data: Data, rows: int, parents: int, expect
 @pytest.mark.parametrize(("parents", "expected"), [(0, 0), (1, 3), (2, 6)])
 def test_tiny_bases(data: Data, parents: int, expected: int) -> None:
     """Few parents have a few lines, and no parent means no line."""
-    report = data.run({"txn": TXN, "txn_dtl": DTL}, rows=parents)
+    report = data.run({"txn": TXN, "txn_dtl": DTL}, counts={"txn": parents})
     assert report.tables["s.txn_dtl"] == expected
     if parents > 0:
         assert data.distinct("txn_dtl", "txn_id") == parents
@@ -111,7 +115,7 @@ def test_upper_case_names(data: Data) -> None:
     """Names in any case mean the same."""
     parent = [column(str(c["name"]).upper(), str(c["data_type"])) for c, _ in TXN]
     lines = [column(str(c["name"]).upper(), str(c["data_type"])) for c, _ in DTL]
-    _ = data.run({"TXN": parent, "TXN_DTL": lines})
+    _ = data.run({"TXN": parent, "TXN_DTL": lines}, counts={"TXN": 100})
     assert data.number("SELECT count(*) FROM raw.TXN_DTL") == 300
     assert broken(data, "TXN_DTL", "TXN_ID", "LINE_NBR") == {
         "does not start at 1": 0,
@@ -188,7 +192,7 @@ def test_lines_without_a_number(data: Data) -> None:
         column("ext_amt", "decimal(12,2)"),
         column("memo", "varchar(20)"),
     ]
-    report = data.run({"txn": TXN, "txn_dtl": lines})
+    report = data.run({"txn": TXN, "txn_dtl": lines}, counts=HUNDRED)
     assert report.tables["s.txn_dtl"] == 300
     assert data.distinct("txn_dtl", "txn_id") == 100
     assert any("lines of each txn_id (the table is a detail)" in str(d) for d in report.decisions)
@@ -220,7 +224,7 @@ def test_conflicting_metadata(data: Data, rule: Rule) -> None:
     """A test that the shape cannot keep makes the table ordinary, and the test still holds."""
     name, tests, constraints, reason = rule
     lines = with_rules(DTL, name, tests=tests, constraints=constraints)
-    report = data.run({"txn": TXN, "txn_dtl": lines})
+    report = data.run({"txn": TXN, "txn_dtl": lines}, counts=HUNDRED)
     assert any(d.rejected and reason in str(d) for d in report.decisions)
     assert any(
         d.rejected and d.conclusion.startswith("rows do not have the shape of a detail")
@@ -233,7 +237,9 @@ def test_conflicting_metadata(data: Data, rule: Rule) -> None:
 def test_a_unique_set_that_the_shape_keeps(data: Data) -> None:
     """The parent and the line number are unique together, as a test may say."""
     report = data.run(
-        {"txn": TXN, "txn_dtl": DTL}, constraints={"txn_dtl": [unique_set("txn_id", "line_nbr")]}
+        {"txn": TXN, "txn_dtl": DTL},
+        counts=HUNDRED,
+        constraints={"txn_dtl": [unique_set("txn_id", "line_nbr")]},
     )
     assert report.generators["s.txn_dtl.line_nbr"] == "detail"
     assert data.number("SELECT count(DISTINCT (txn_id, line_nbr)) FROM raw.txn_dtl") == 300

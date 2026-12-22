@@ -92,7 +92,7 @@ def test_owners_homes_and_dates(data: Data) -> None:
             "words": [column("plain", "varchar")],
             "t": [column("id", "integer"), column("sku", "varchar"), column("qty", None)],
         },
-        counts={"big": 200},
+        counts={"big": 600},
     )
     found = lines(report)
     for line in (

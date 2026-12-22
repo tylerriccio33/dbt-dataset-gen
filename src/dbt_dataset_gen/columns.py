@@ -25,7 +25,7 @@ from dbt_dataset_gen.types import VARCHAR, Family, SqlType
 _SHARED_RATE = 0.8
 _RETRY_RATE = 0.4
 # How many rows share an id that repeats.
-_ROWS_PER_ID = 3
+ROWS_PER_ID = 3
 
 
 @dataclass(frozen=True)
@@ -113,7 +113,8 @@ class Draft:
     """The resolved requirements on a column, before the choice of SQL.
 
     `length` is the longest text that the column, its namesakes and its children all fit. `codes`
-    holds SQL for the values of a code, if its type can hold any from the list.
+    holds SQL for the values of a code, if its type can hold any from the list. A `skew` makes
+    the first values of a pool come up more often than the last.
     """
 
     spec: ColumnSpec
@@ -137,6 +138,7 @@ class Draft:
     decisions: tuple[Decision, ...]
     pointer: Pointer | None = None
     differs: str | None = None
+    skew: float | None = None
 
     @property
     def pool(self) -> str:
@@ -226,8 +228,10 @@ def _numbered(draft: Draft, rows: int, pos: str) -> str:
     return sequence(draft.sql_type, rows, pos, draft.length)
 
 
-def _random_item(values: str) -> str:
-    return f"{values}[1 + CAST(floor(random() * len({values})) AS BIGINT)]"
+def _random_item(values: str, skew: float | None = None) -> str:
+    """Return SQL for a random item of a list: the first ones more often with a `skew`."""
+    draw = "random()" if skew is None else f"power(random(), {skew!r})"
+    return f"{values}[1 + CAST(floor({draw} * len({values})) AS BIGINT)]"
 
 
 def _generated(draft: Draft, generator: Generator) -> str:
@@ -237,7 +241,7 @@ def _generated(draft: Draft, generator: Generator) -> str:
 def _drawn(draft: Draft, label: str, pool: str) -> Values:
     """Return picks from the list that `pool` selects: random ones, or one per row if unique."""
     unique_sql = f"{draft.pool}[__pos]" if draft.is_unique else None
-    return Values(label, _random_item(draft.pool), pool, unique_sql)
+    return Values(label, _random_item(draft.pool, draft.skew), pool, unique_sql)
 
 
 def _plain_values(draft: Draft) -> Values:
@@ -285,7 +289,7 @@ def _repeating_ids(draft: Draft) -> Values:
 
     A foreign id picks from all the ids of its peer instead.
     """
-    count = min(max(draft.rows // _ROWS_PER_ID, 1), capacity(draft.sql_type))
+    count = min(max(draft.rows // ROWS_PER_ID, 1), capacity(draft.sql_type))
     label, value = "repeating sequence", _numbered(draft, count, "i")
     generator = id_generator(draft.spec.name, draft.sql_type, draft.spec.meta)
     if draft.sql_type.family in TEXTUAL and generator is not None:

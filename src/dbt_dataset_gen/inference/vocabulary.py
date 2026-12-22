@@ -21,6 +21,7 @@ ABBREVIATIONS = _spell(
     customer="cust cstmr",
     department="dept",
     employee="emp",
+    event="evt",
     manager="mgr",
     merchant="mrch mrcht mcht",
     officer="ofcr",

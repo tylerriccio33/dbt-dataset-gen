@@ -20,6 +20,7 @@ from dbt_dataset_gen.inference.markers import (
 )
 from dbt_dataset_gen.inference.names import Part, TableName, parse_name, singular
 from dbt_dataset_gen.inference.similarity import find_alike
+from dbt_dataset_gen.inference.words import is_code, is_id, normalize
 from dbt_dataset_gen.manifest import SourceTable
 from dbt_dataset_gen.meta import TableMeta
 from dbt_dataset_gen.types import SqlType
@@ -113,8 +114,53 @@ def infer_roles(
     """
     subjects = [Subject(t, parse_name(t.name), types[uid]) for uid, t in tables.items()]
     kinds = {s.table.unique_id: _classify(s, subjects) for s in subjects}
-    alike = _with_alike(subjects, kinds, {} if counts is None else counts)
-    return Roles(_without_cycles(alike))
+    given: Mapping[str, int] = {} if counts is None else counts
+    return Roles(
+        _without_cycles(_with_sources(subjects, _with_alike(subjects, kinds, given), given))
+    )
+
+
+def _with_sources(
+    subjects: Sequence[Subject], kinds: Mapping[str, TableKind], counts: Mapping[str, int]
+) -> dict[str, TableKind]:
+    """Return the kinds, with a base for each aggregate that its name does not tell.
+
+    It is the table with the most rows that has every id and code of the aggregate.
+    """
+    found = dict(kinds)
+    for subject in subjects:
+        uid, kind = subject.table.unique_id, kinds[subject.table.unique_id]
+        if kind.role != R.AGGREGATE or kind.base is not None:
+            continue
+        keys = {
+            normalize(c.name) for c in subject.table.columns if is_id(c.name) or is_code(c.name)
+        }
+        options = [
+            s
+            for s in subjects
+            if s is not subject
+            and len(keys) > 0
+            and kinds[s.table.unique_id].role not in {R.AGGREGATE, R.LOOKUP}
+            and kinds[s.table.unique_id].base != uid
+            and keys <= set(s.names)
+        ]
+        if len(options) == 0:
+            continue
+        base = max(options, key=lambda s: _bigger(s, kinds, counts))
+        why = f"no table is named for it, and {base.table.key} has {', '.join(sorted(keys))}"
+        decision = Decision(
+            subject.table.key, None, f"aggregate, based on {base.table.key}", (why,)
+        )
+        found[uid] = replace(kind, base=base.table.unique_id, decisions=(*kind.decisions, decision))
+    return found
+
+
+def _bigger(
+    subject: Subject, kinds: Mapping[str, TableKind], counts: Mapping[str, int]
+) -> tuple[int, bool]:
+    """Return the sort key that puts the table with the most rows last."""
+    uid = subject.table.unique_id
+    return counts.get(uid, 0), kinds[uid].role in {R.EVENT, R.DETAIL}
 
 
 def _with_alike(
@@ -209,7 +255,7 @@ def _plain(subject: Subject, rejected: Sequence[Decision], refuted: set[Part]) -
             if not p.marker.clear and not p.is_version and (p.marker.layer is None or p.index > 0)
         )
     )
-    word = next((p for p in name.parts if p.marker.kind == "fact"), None)
+    word = next((p for p in name.parts if p.marker.kind in {"fact", "log"}), None)
     role, why = R.ENTITY, None
     if word is not None:
         role, why = R.EVENT, f"{word.word} marks one"

@@ -78,7 +78,7 @@ def cycles(data: Data, table: str, name: str, key: str) -> float:
 @pytest.fixture
 def bank(data: Data) -> GenerationReport:
     """Return the report of the bank tables, 300 rows each."""
-    return data.run(dict(BANK), rows=300)
+    return data.run(dict(BANK), rows=300, counts={"txn": 300, "orders": 300})
 
 
 @pytest.mark.parametrize("case", HOMES)
@@ -151,7 +151,7 @@ def test_abbreviations_pair_ids(data: Data) -> None:
 )
 def test_any_style(data: Data, table: str, own: str, pointer: str) -> None:
     """Case and style do not matter, and `parent_id` points to the bare id of its table."""
-    _ = data.run({table: ids(own, pointer)}, rows=200)
+    _ = data.run({table: ids(own, pointer)}, counts={table: 200})
     where = f'raw."{table}"'
     assert data.number(f'SELECT count(*) FROM {where} WHERE "{pointer}" = "{own}"') == 0  # ruff: ignore[suspicious-sql-string-construction]
     orphans = (
@@ -248,7 +248,7 @@ def test_short_text_pointer(data: Data) -> None:
 def test_lone_home(data: Data) -> None:
     """With one account, money cannot move between two, and nothing breaks."""
     tables = {"acct": ids("acct_id"), "txn": ids("txn_id", "from_acct_id", "to_acct_id")}
-    _ = data.run(tables, counts={"acct": 1}, null_rate=0.0)
+    _ = data.run(tables, counts={"acct": 1, "txn": 100}, null_rate=0.0)
     assert data.number("SELECT count(*) FROM raw.txn WHERE from_acct_id = to_acct_id") == 100
 
 

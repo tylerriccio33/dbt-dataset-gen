@@ -81,7 +81,7 @@ that agree.
 | `periodic`, like `acct_bal_dly`, `loan_eom` | A thing on a date. |
 | `bridge`, like `cust_acct_xref` | A pair of things. |
 | `detail`, like `order_dtl`, `invoice_line` | A line of a thing. |
-| `aggregate`, like `txn_smry` | A total. |
+| `aggregate`, like `txn_smry`, `acct_mtd` | One row per group of its detail table, with the counts, sums, averages, extremes and first or last dates of the group. |
 
 Only the table of the thing itself owns its id. The last six roles repeat it, or copy it.
 
@@ -145,7 +145,20 @@ counts 1 to n for each parent. Its name is `line_nbr`, `ln_no`, `seq_nbr`, `item
 its own, like `txn_dtl_id`, is unique. `rows_per_table` is met exactly. With fewer rows than
 parents, the first parents get one line. Without a base, the table makes its own parents.
 
-Of the other roles, only the aggregate still decides just who owns which id.
+An aggregate groups the ids, codes and periods (`txn_month`, `month_end_dt`) that it shares with its
+detail table. Without a name that points to the detail, it takes the largest table that has its ids.
+Its measures (`txn_cnt`, `tot_amt`, `avg_amt`, `last_txn_dt`) equal a GROUP BY of the detail. With
+`rows_per_table` set, or no shared column, it gets usual values instead.
+
+Three more rules apply to every table. A column that its names call a result (`qty * unit_price` is
+`ext_amt`, principal plus interest is `total_pmt_amt`, `orig - paid` is `remaining`, and so on) is
+calculated in each row, unless a test, constraint, meta or reference decides it. Repeating ids and
+codes favour a few values, so that the top tenth of 1,000 accounts holds about half of 10,000
+transactions. An event date is not before the open date of the thing it refers to, and is before its
+close date if it has one; a child is not created before its parent.
+
+Event tables (`txn`, `pmt`, `fact_`, `evt`, `log`) have five times `--rows`. Lookups, periodic,
+history, detail and bridge tables keep their own size, and `rows_per_table` always wins.
 
 A table that the name leaves plain may still derive from another by its columns. So `acct_curr`,
 `crm_acct` or `ACCT_FINAL` may copy `acct`. Such a table needs the id of the other table. It needs

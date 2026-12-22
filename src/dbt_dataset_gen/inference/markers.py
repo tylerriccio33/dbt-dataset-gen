@@ -105,6 +105,7 @@ MARKERS: dict[str, Marker] = dict([
     *_words(Marker(R.AGGREGATE, "summary", clear=True),
         "agg aggr aggregate smry sumry summary rollup"),
     *_words(Marker(R.AGGREGATE, "summary", prefix=False), "sum total"),
+    *_words(Marker(R.AGGREGATE, "to date", prefix=False), "mtd ytd qtd"),
 ])  # fmt: skip
 
 # `acct_v2`, `acct_20240101` and `acct_2024_01_01`, but not `form_1099`.

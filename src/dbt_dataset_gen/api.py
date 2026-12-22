@@ -21,8 +21,10 @@ from dbt_dataset_gen.sql import (
     POOLS,
     SPINE,
     STAGE,
+    arithmetic_updates,
     create_pools,
     create_table,
+    date_updates,
     execute,
     failing_checks,
     final_select,
@@ -229,7 +231,7 @@ def _build_final(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, count: 
     """Build the final rows from the staged ones.
 
     Numbering replaces staged dates, so dates that follow a numbered one may move again. Codes
-    get their descriptions, and pointers their earlier rows, last.
+    get their descriptions, pointers their earlier rows, and results their calculations, last.
     """
     execute(conn, f"CREATE OR REPLACE TEMP TABLE {FINAL} AS {final_select(table_plan, count)}")
     updates = [
@@ -237,6 +239,8 @@ def _build_final(conn: duckdb.DuckDBPyConnection, table_plan: TablePlan, count: 
         *label_updates(table_plan),
         *pointer_updates(table_plan),
         *partner_updates(table_plan),
+        *arithmetic_updates(table_plan),
+        *date_updates(table_plan),
     ]
     for update in updates:
         execute(conn, update)
