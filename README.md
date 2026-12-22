@@ -221,6 +221,19 @@ shop.txn.acct_id: takes values from shop.accounts.account_id (that table is name
 
 In Python, read `report.decisions` or the `dbt_dataset_gen` logger.
 
+## Optional catalog
+
+The manifest is the only input you need. If `target/catalog.json` exists (from `dbt docs generate`),
+or you pass `--catalog` (`catalog_path=` in Python), its `sources` fill the gaps:
+
+- A column with no `data_type` takes the catalog type. A declared type always wins.
+- Columns that the manifest lacks join it, in catalog order.
+- A source that is a `VIEW` counts as evidence for a copy. A name marker or meta still decides.
+- If half the tables have a row count, their ratios scale `--rows` (the median table gets `--rows`).
+  `rows_per_table` wins.
+
+Without the default file, nothing changes. An explicit file that is missing, or any malformed one, raises an error.
+
 ## Notes
 
 - Override a column's generator in the source YAML:

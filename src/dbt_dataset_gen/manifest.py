@@ -52,6 +52,8 @@ class SourceTable:
     unique_sets: tuple[tuple[str, ...], ...] = ()
     checks: tuple[str, ...] = ()
     meta: TableMeta = field(default_factory=TableMeta)
+    is_view: bool = False
+    size_hint: int | None = None
 
     @property
     def key(self) -> str:
