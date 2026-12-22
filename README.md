@@ -81,7 +81,7 @@ that agree.
 | `periodic`, like `acct_bal_dly`, `loan_eom` | A thing on a date. |
 | `bridge`, like `cust_acct_xref` | A pair of things. |
 | `detail`, like `order_dtl`, `invoice_line` | A line of a thing. |
-| `aggregate`, like `txn_smry`, `acct_mtd` | One row per group of its detail table, with the counts, sums, averages, extremes and first or last dates of the group. |
+| `aggregate`, like `txn_smry`, `acct_mtd` | One row per group of its detail table, with the totals of the group. |
 
 Only the table of the thing itself owns its id. The last six roles repeat it, or copy it.
 
@@ -150,12 +150,12 @@ detail table. Without a name that points to the detail, it takes the largest tab
 Its measures (`txn_cnt`, `tot_amt`, `avg_amt`, `last_txn_dt`) equal a GROUP BY of the detail. With
 `rows_per_table` set, or no shared column, it gets usual values instead.
 
-Three more rules apply to every table. A column that its names call a result (`qty * unit_price` is
-`ext_amt`, principal plus interest is `total_pmt_amt`, `orig - paid` is `remaining`, and so on) is
-calculated in each row, unless a test, constraint, meta or reference decides it. Repeating ids and
-codes favour a few values, so that the top tenth of 1,000 accounts holds about half of 10,000
-transactions. An event date is not before the open date of the thing it refers to, and is before its
-close date if it has one; a child is not created before its parent.
+Three more rules apply to every table. Names can call a column a result: `qty * unit_price` is
+`ext_amt`, principal plus interest is `total_pmt_amt`, and `orig - paid` is `remaining`. Each row then
+holds that result, unless a test, constraint, meta or reference decides the column. Repeating ids and
+codes favour a few values. The top tenth of 1,000 accounts holds about half of 10,000 transactions.
+An event is not dated before its account opened. It is dated before the close if there is one.
+A child is not created before its parent.
 
 Event tables (`txn`, `pmt`, `fact_`, `evt`, `log`) have five times `--rows`. Lookups, periodic,
 history, detail and bridge tables keep their own size, and `rows_per_table` always wins.
