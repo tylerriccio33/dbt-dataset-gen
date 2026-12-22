@@ -5,16 +5,21 @@ from dataclasses import replace
 
 from dbt_dataset_gen.catalog import Catalog, Ref
 from dbt_dataset_gen.decisions import Decision
+from dbt_dataset_gen.inference.markers import TableRole, noun
 from dbt_dataset_gen.inference.words import is_id
 from dbt_dataset_gen.scope import Scope
 from dbt_dataset_gen.shapes.registry import SHAPES, Shape
 from dbt_dataset_gen.shapes.spine import NoShape
+
+# An event table, like transactions, has this many rows for each row of an entity table.
+EVENT_FACTOR = 5
 
 
 def size_tables(scope: Scope) -> tuple[dict[str, int], dict[str, Decision]]:
     """Return the rows of each table, and the decisions about those with a size of their own.
 
     Shapes see the sizes of the tables before them, and the base of a table comes before it.
+    An entity gets the rows asked for, and an event `EVENT_FACTOR` times as many.
 
     `rows_per_table` always wins, and a table without rows stays empty. No table gets smaller than
     the tables that reference it need.
@@ -25,15 +30,21 @@ def size_tables(scope: Scope) -> tuple[dict[str, int], dict[str, Decision]]:
     for uid in _bases_first(catalog):
         kind = catalog.roles.kinds[uid]
         shape = SHAPES.get(kind.role)
-        if shape is None or uid in catalog.fixed or counts[uid] == 0:
+        is_event = shape is None and kind.role == TableRole.EVENT
+        if (shape is None and not is_event) or uid in catalog.fixed or counts[uid] == 0:
             continue
         scope = replace(scope, uid=uid)
-        wanted = shape.rows(scope)
-        needed = max(_needed(catalog, uid), _wished(scope, shape, wanted))
+        if shape is None:
+            wanted, wished = EVENT_FACTOR * counts[uid], 0
+            what = f"an event: {EVENT_FACTOR} times --rows"
+        else:
+            wanted = shape.rows(scope)
+            wished, what = _wished(scope, shape, wanted), noun(kind.role)
+        needed = max(_needed(catalog, uid), wished)
         counts[uid] = max(wanted, needed)
         catalog = replace(catalog, counts=dict(counts))
         scope = replace(scope, catalog=catalog)
-        why = "another table needs that many" if needed > wanted else f"the table is a {kind.role}"
+        why = "another table needs that many" if needed > wanted else f"the table is {what}"
         decisions[uid] = Decision(catalog.tables[uid].key, None, f"{counts[uid]} rows", (why,))
     return counts, decisions
 

@@ -126,7 +126,7 @@ def test_connection_target(project: Path) -> None:
     database = project / "conn.duckdb"
     with duckdb.connect(str(database)) as conn, warnings.catch_warnings(record=True):
         report = generate(project, conn, rows=50)
-        assert report.tables["shop.orders"] == 50
+        assert report.tables["shop.orders"] == 250
     _build(project, database)
 
 

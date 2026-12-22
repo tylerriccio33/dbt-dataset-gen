@@ -30,7 +30,7 @@ def test_same_name_ids_overlap(data: Data, data_type: str, home_rows: int, child
     assert data.has_unique_ids("orders", "order_id", child_rows)
     assert data.number("SELECT count(account_id) FROM raw.orders") == child_rows
     assert data.distinct("orders", "account_id") < child_rows
-    assert data.distinct("orders", "account_id") > min(home_rows, child_rows) / 2
+    assert data.distinct("orders", "account_id") > min(home_rows, child_rows) / 3
     assert data.overlap("orders", "accounts", "account_id") == 1
     assert report.generators["s.accounts.account_id"] == "sequence"
     assert report.generators["s.orders.account_id"] == "shared(s.accounts.account_id)"
@@ -66,7 +66,8 @@ def test_foreign_ids_without_an_owner_repeat(data: Data) -> None:
                 column("person_id", "integer"),
                 column("email", "varchar", tests=("unique", "not_null")),
             ],
-        }
+        },
+        counts={"orders": 100, "payments": 100},
     )
     for table, name in (("orders", "order_id"), ("payments", "id"), ("people", "person_id")):
         assert data.has_unique_ids(table, name, 100)
@@ -76,7 +77,8 @@ def test_foreign_ids_without_an_owner_repeat(data: Data) -> None:
 
 def test_ids_that_cannot_cast_stay_unique(data: Data) -> None:
     """An id without usable shared values falls back to its own sequence."""
-    _ = data.run({"accounts": [column("id", "uuid")], "orders": [column("id", "integer")]})
+    tables = {"accounts": [column("id", "uuid")], "orders": [column("id", "integer")]}
+    _ = data.run(tables, counts={"orders": 100})
     assert data.has_unique_ids("orders", "id", 100)
 
 
@@ -124,7 +126,7 @@ def test_declared_relationship_repeats_but_is_not_null(data: Data) -> None:
                 )
             ],
         },
-        counts={"accounts": 10},
+        counts={"accounts": 10, "orders": 100},
     )
     assert data.number("SELECT count(account_id) FROM raw.orders") == 100
     assert data.distinct("orders", "account_id") <= 10

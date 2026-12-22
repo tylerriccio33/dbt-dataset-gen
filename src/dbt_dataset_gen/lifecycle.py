@@ -68,7 +68,7 @@ def order_dates(columns: Sequence[ColumnPlan], overridden: set[str]) -> tuple[Or
         ]
         if len(earlier) == 0:
             continue
-        obstacle = _obstacle(col, overridden)
+        obstacle = blocker(col, overridden)
         if obstacle is None and len(anchors) == 0:
             obstacle = "a key decides the earlier dates"
         names = [c.name for c in earlier] if obstacle is not None else anchors
@@ -76,7 +76,7 @@ def order_dates(columns: Sequence[ColumnPlan], overridden: set[str]) -> tuple[Or
     return tuple(orderings)
 
 
-def _obstacle(col: ColumnPlan, overridden: set[str]) -> str | None:
+def blocker(col: ColumnPlan, overridden: set[str]) -> str | None:
     """Return what decides the values of a date, so that they cannot move."""
     if col.is_spined:
         return f"the {col.generator} decides its values"

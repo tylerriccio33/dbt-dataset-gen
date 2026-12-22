@@ -1,10 +1,12 @@
 """What the name and the columns of a table say about its rows."""
 
+from collections.abc import Iterable, Mapping
+
 import pytest
 
 from dbt_dataset_gen.errors import ManifestError
 from dbt_dataset_gen.inference.names import parse_name, singular
-from dbt_dataset_gen.inference.roles import Roles, infer_roles
+from dbt_dataset_gen.inference.roles import Roles, TableKind, infer_roles
 from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
 from dbt_dataset_gen.meta import TableMeta
 from dbt_dataset_gen.semantics import infer_type
@@ -173,6 +175,26 @@ CASES: list[Case] = [
         "s.acct",
     ),
     ("agg_sales: region_cd total_amt", [], "aggregate", "sale", None),
+    ("acct_bal_mtd: acct_id bal_amt", [BAL], "aggregate", "account_balance", "s.acct_bal"),
+    ("txn_ytd: acct_id txn_cnt", [TXN], "aggregate", "transaction", "s.txn"),
+    # an aggregate that no name connects to its detail takes the table that has its ids
+    (
+        "store_rollup: store_id sale_cnt",
+        ["pos_sale: store_id sale_amt"],
+        "aggregate",
+        "store",
+        "s.pos_sale",
+    ),
+    ("store_rollup: store_id sale_cnt", ["pos_sale: sale_amt"], "aggregate", "store", None),
+    ("store_rollup: sale_cnt", ["pos_sale: store_id sale_amt"], "aggregate", "store", None),
+    (
+        "store_rollup: store_id sale_cnt",
+        ["store_lkp: store_id store_nm"],
+        "aggregate",
+        "store",
+        None,
+    ),
+    ("login_evt: user_id", [], "event", "login_event", None),
     ("txn_sum: acct_id txn_cnt", [TXN], "aggregate", "transaction", "s.txn"),
     # lookups
     ("acct_typ_lkp: acct_typ_cd acct_typ_desc", [], "lookup", "account_type", None),
@@ -207,8 +229,8 @@ CASES: list[Case] = [
     ("map: id x", [], "entity", "map", None),
     ("heat_map: heat_map_id value", [], "entity", "heat_map", None),
     ("log: id msg", [], "entity", "log", None),
-    ("api_log: id msg", [], "entity", "api_log", None),
-    ("change_log: id msg", [], "entity", "change_log", None),
+    ("api_log: id msg", [], "event", "api_log", None),
+    ("change_log: id msg", [], "event", "change_log", None),
     ("position: position_id qty", [], "entity", "position", None),
     ("summary: id total_amt", [], "entity", "summary", None),
     ("statement: stmt_id", [], "entity", "statement", None),
@@ -239,6 +261,30 @@ def test_role_entity_and_base(
     for order in ([spec, *others], [*others, spec]):
         kind = build(*order).kinds[uid]
         assert (str(kind.role), "_".join(kind.entity), kind.base) == (role, entity, base)
+
+
+def test_an_aggregate_takes_the_largest_table_with_its_ids() -> None:
+    """Without a name to follow, the table with the most rows asked for wins, then an event."""
+    small, large = "visit: store_id", "pos_txn: store_id"
+    tables = {s.partition(":")[0]: s for s in (small, large, "store_rollup: store_id sale_cnt")}
+    for counts in ({"s.visit": 5}, {"s.pos_txn": 5, "s.visit": 1}):
+        kinds = _with_counts(tables.values(), counts)
+        assert kinds["s.store_rollup"].base == max(counts, key=lambda k: counts[k])
+    assert _with_counts(tables.values(), {})["s.store_rollup"].base == "s.pos_txn"
+    named = _with_counts(["store: store_id", *tables.values()], {})
+    assert named["s.store_rollup"].base == "s.store"
+
+
+def _with_counts(specs: Iterable[str], counts: dict[str, int]) -> Mapping[str, TableKind]:
+    tables: dict[str, SourceTable] = {}
+    for spec in specs:
+        name, _, columns = spec.partition(":")
+        uid = f"s.{name}"
+        tables[uid] = SourceTable(
+            uid, "s", name, "s", name, tuple(ColumnSpec(c) for c in columns.split())
+        )
+    types = {u: {c.name: infer_type(c.name) for c in t.columns} for u, t in tables.items()}
+    return infer_roles(tables, types, counts).kinds
 
 
 def test_names_in_several_sources() -> None:
@@ -286,7 +332,7 @@ def test_fact_and_master_own_their_ids(data: Data) -> None:
         "txn_smry": [column("txn_id", "integer"), column("tot_amt", "decimal(9,2)")],
     }
     report = data.run(tables)
-    assert data.has_unique_ids("fact_txn", "txn_id", 100)
+    assert data.has_unique_ids("fact_txn", "txn_id", 500)
     assert data.has_unique_ids("acct_mstr", "acct_id", 100)
     assert data.overlap("fact_txn", "acct_mstr", "acct_id") == 1
     assert "s.fact_txn.txn_id: unique (the table is named after it)" in map(str, report.decisions)

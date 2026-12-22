@@ -3,7 +3,15 @@ import duckdb
 from dbt_dataset_gen.columns import ColumnPlan
 from dbt_dataset_gen.errors import CheckConstraintWarning, DatasetGenError, DatasetGenWarning
 from dbt_dataset_gen.planner import TablePlan
-from dbt_dataset_gen.sql import failing_checks, ident, latest, scalar
+from dbt_dataset_gen.sql import (
+    calculated,
+    failing_checks,
+    has_parts,
+    ident,
+    latest,
+    outside_life,
+    scalar,
+)
 from dbt_dataset_gen.types import Family
 
 
@@ -18,7 +26,11 @@ def validate(
     Raises:
         DatasetGenError: If the data breaks a guarantee, which means the generator has a bug.
     """
-    failed = [*_failed_probes(conn, plan, rows), *_failed_relationships(conn, plan, parents)]
+    failed = [
+        *_failed_probes(conn, plan, rows),
+        *_failed_relationships(conn, plan, parents),
+        *_failed_dates(conn, plan),
+    ]
     if len(failed) > 0:
         msg = f"{plan.table.key}: generated data violates {failed}; please report this bug"
         raise DatasetGenError(msg)
@@ -40,6 +52,9 @@ def _failed_probes(conn: duckdb.DuckDBPyConnection, plan: TablePlan, rows: int) 
         probes.update(_column_probes(col))
     for name, preds in plan.orderings:
         probes[f"{name} after {list(preds)}"] = f"bool_or({ident(name)} < {latest(preds)})"
+    for formula in plan.formulas:
+        done = f"{ident(formula.result)} <> {calculated(plan, formula)}"
+        probes[f"{formula.result} is {formula.text}"] = f"bool_or({has_parts(formula)} AND {done})"
     for group in plan.unique_sets:
         # unique_combination_of_columns groups NULLs together, as row() DISTINCT does.
         columns = ", ".join(ident(n) for n in group)
@@ -79,6 +94,17 @@ def _failed_relationships(
             if scalar(conn, orphans) > 0:
                 failed.append(f"{col.name} relationships")
     return failed
+
+
+def _failed_dates(conn: duckdb.DuckDBPyConnection, plan: TablePlan) -> list[str]:
+    found = plan.dates
+    if found is None:
+        return []
+    return [
+        f"{name} is within the life of {found.parent}"
+        for name in found.columns
+        if scalar(conn, outside_life(plan, found, name)) > 0
+    ]
 
 
 def _column_probes(col: ColumnPlan) -> dict[str, str]:

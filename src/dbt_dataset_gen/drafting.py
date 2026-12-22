@@ -5,7 +5,16 @@ from collections.abc import Mapping
 from dbt_dataset_gen.catalog import Ref
 from dbt_dataset_gen.checks import is_checked
 from dbt_dataset_gen.codelists import code_literals, codes_for, has_accepted
-from dbt_dataset_gen.columns import ColumnPlan, Draft, Flag, ForeignKey, Peer, Pointer, Role
+from dbt_dataset_gen.columns import (
+    ROWS_PER_ID,
+    ColumnPlan,
+    Draft,
+    Flag,
+    ForeignKey,
+    Peer,
+    Pointer,
+    Role,
+)
 from dbt_dataset_gen.decisions import Decision
 from dbt_dataset_gen.errors import ImpossibleConstraintError, RepeatingIdWarning
 from dbt_dataset_gen.inference.code_values import KNOWN_CODES
@@ -30,6 +39,12 @@ _RARE_NULL_RATE = 0.7
 _OWN_VALUES = frozenset({Role.FLAG, Role.LABEL, Role.POINTER})
 # How often an id that points to an earlier row is NULL, at least: most rows have no parent.
 _POINTER_NULL_RATE = 0.8
+# The skew of ids and codes: a tenth of the ids holds about half of the rows. Codes and pools
+# of a few values skew less, since a few values would hardly appear at all.
+_SKEW = 3.0
+_MILD_SKEW = 1.5
+_SMALL_POOL = 10
+_SKEWED = frozenset({Role.FOREIGN, Role.REPEATING, Role.CODE})
 
 
 def draft(
@@ -39,8 +54,7 @@ def draft(
 
     `pairs` gives the code for each column that describes one.
     """
-    sql_type = scope.types[spec.name]
-    accepted = accepted_literals(scope.table, spec, sql_type)
+    accepted = accepted_literals(scope.table, spec, scope.types[spec.name])
     if spec.name in keys.unique:
         _require_room(scope, spec, accepted)
     role, *traits = _role(scope, spec, keys, pairs)
@@ -53,6 +67,7 @@ def draft(
     declared = fk is not None or accepted is not None or spec.name in keys.partitions
     peer, sharing = (None, None) if declared or role in _OWN_VALUES else _peer(scope, spec, role)
     pointer = _pointer(scope, spec) if role == Role.POINTER else None
+    skew = _skew(scope, spec, keys, role, related=fk is not None)
     not_null = pointer is None and (scope.needs_value(spec.name) or spec.name in keys.not_null)
     # A description is NULL only where its code is, and a pointer gets its NULLs last.
     null_rate, gaps = (
@@ -60,7 +75,7 @@ def draft(
     )
     return Draft(
         spec=spec,
-        sql_type=sql_type,
+        sql_type=scope.types[spec.name],
         rows=scope.rows,
         index=index,
         length=scope.matches.length(scope.ref(spec.name)),
@@ -78,11 +93,50 @@ def draft(
         is_checked=is_checked(scope.table, spec.name),
         is_demanded=scope.is_demanded(spec.name),
         decisions=tuple(
-            d for d in (_unreferenced(scope, spec), *traits, sharing, gaps) if d is not None
+            d
+            for d in (
+                _unreferenced(scope, spec),
+                *traits,
+                sharing,
+                gaps,
+                None if skew is None else _skewed(scope, spec, role),
+            )
+            if d is not None
         ),
         pointer=pointer,
         differs=_partner(scope, spec),
+        skew=skew,
     )
+
+
+def _skew(scope: Scope, spec: ColumnSpec, keys: Keys, role: Role, *, related: bool) -> float | None:
+    """Return how much a column favours the first values of its pool, if it does.
+
+    Ids that repeat, relationships and codes do. Other values must be distinct, cover their
+    pool or be exactly what the tests list.
+    """
+    is_free = role in _SKEWED or (related and role != Role.UNIQUE)
+    limited = spec.accepted_values is not None or spec.name in keys.partitions
+    if limited or scope.is_demanded(spec.name) or not is_free:
+        return None
+    small = role == Role.CODE or _pool_size(scope, spec) <= _SMALL_POOL
+    return _MILD_SKEW if small else _SKEW
+
+
+def _skewed(scope: Scope, spec: ColumnSpec, role: Role) -> Decision:
+    why = "a few codes are far more common than the rest"
+    if role != Role.CODE:
+        why = "a few things have many rows, and most few"
+    return _decide(scope, spec, "favours some values", why)
+
+
+def _pool_size(scope: Scope, spec: ColumnSpec) -> int:
+    """Return how many values an id can take: the rows of its parent or home, else of its own."""
+    rel = spec.relationship
+    if rel is not None and rel.parent is not None:
+        return scope.catalog.counts[rel.parent]
+    home = scope.matches.namesakes(scope.ref(spec.name))[0][0]
+    return scope.catalog.counts[home] if home != scope.uid else scope.rows // ROWS_PER_ID
 
 
 def _pointer(scope: Scope, spec: ColumnSpec) -> Pointer:

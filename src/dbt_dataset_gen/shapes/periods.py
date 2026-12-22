@@ -96,6 +96,14 @@ def find_period(scope: Scope) -> Period | NoShape:
     return NoShape("no column holds a date or a period that its type can write")
 
 
+def strong_periods(scope: Scope, skip: frozenset[str] = frozenset()) -> list[Period]:
+    """Return the columns whose names say that they hold the period of a row."""
+    names = [
+        c.name for c in scope.table.columns if c.name not in skip and _rank(scope, c.name) == 0
+    ]
+    return [p for name in names if (p := _period(scope, name)) is not None]
+
+
 def _words(name: str) -> frozenset[str]:
     return frozenset(normalize(name).split("_"))
 
@@ -193,6 +201,24 @@ def _date(step: Step, *, is_end: bool) -> str:
     shift = f"to_months({months} * {back} + {0 if is_end else months})"
     first = f"CAST(date_trunc('{unit}', current_date) - {shift} AS DATE)"
     return f"{first} - 1" if is_end else first
+
+
+def floor(step: Step, date: str, *, is_end: bool) -> str:
+    """Return SQL for the first day, or the last, of the period of a step that holds the DATE."""
+    first = {
+        Step.DAY: date,
+        Step.WEEK: f"CAST(date_trunc('week', {date}) AS DATE)",
+        Step.MONTH: f"CAST(date_trunc('month', {date}) AS DATE)",
+        Step.QUARTER: f"CAST(date_trunc('quarter', {date}) AS DATE)",
+        Step.YEAR: f"CAST(date_trunc('year', {date}) AS DATE)",
+    }[step]
+    days = {Step.DAY: 0, Step.WEEK: _WEEK - 1}.get(step)
+    months = {Step.MONTH: 1, Step.QUARTER: _QUARTER_MONTHS, Step.YEAR: _YEAR_MONTHS}.get(step)
+    if not is_end:
+        return first
+    if days is not None:
+        return f"{first} + {days}"
+    return f"CAST({first} + to_months({months}) AS DATE) - 1"
 
 
 def latest_text(step: Step, *, is_end: bool, is_business: bool) -> str:

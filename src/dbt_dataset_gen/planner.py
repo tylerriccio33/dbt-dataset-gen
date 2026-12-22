@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from dbt_dataset_gen.catalog import Catalog
 from dbt_dataset_gen.checks import all_checks
 from dbt_dataset_gen.columns import ColumnPlan, Draft, plan_column
+from dbt_dataset_gen.crossdates import CrossDates, plan_cross_dates
 from dbt_dataset_gen.decisions import Decision, DecisionLog
 from dbt_dataset_gen.drafting import draft, spined
 from dbt_dataset_gen.errors import (
@@ -14,6 +15,8 @@ from dbt_dataset_gen.errors import (
     UnresolvableRelationshipWarning,
     UntypedColumnWarning,
 )
+from dbt_dataset_gen.formulas import plan_formulas
+from dbt_dataset_gen.inference.arithmetic import Formula
 from dbt_dataset_gen.inference.roles import infer_roles
 from dbt_dataset_gen.inference.words import normalize
 from dbt_dataset_gen.labels import find_pairs
@@ -22,7 +25,7 @@ from dbt_dataset_gen.manifest import ColumnSpec, SourceTable
 from dbt_dataset_gen.matching import add_soft_parents, declared_parents, match_columns
 from dbt_dataset_gen.scope import Scope, Written
 from dbt_dataset_gen.semantics import infer_type
-from dbt_dataset_gen.shapes.acceptance import shape_table
+from dbt_dataset_gen.shapes.acceptance import Shaped, shape_table
 from dbt_dataset_gen.shapes.spine import Spine
 from dbt_dataset_gen.sizing import size_tables
 from dbt_dataset_gen.sql import qualified
@@ -44,6 +47,8 @@ class TablePlan:
     unique_sets: tuple[tuple[str, ...], ...]
     orderings: tuple[tuple[str, tuple[str, ...]], ...] = ()
     spine: Spine | None = None
+    formulas: tuple[Formula, ...] = ()
+    dates: CrossDates | None = None
 
     @property
     def target(self) -> str:
@@ -210,30 +215,7 @@ def _plan_table(scope: Scope, log: DecisionLog) -> TablePlan:
     table = scope.table
     shaped = shape_table(scope)
     log.add(*shaped.decisions)
-    spine, pairs = shaped.spine, find_pairs(scope)
-    drafts: dict[str, Draft] = {}
-    plans: dict[str, ColumnPlan] = {}
-    for index, spec in enumerate(table.columns):
-        if spine is not None and spec.name in spine.names:
-            plans[spec.name] = spined(scope, spec, spine)
-        else:
-            drafts[spec.name] = draft(scope, index, spec, shaped.keys, pairs)
-    for index, spec in enumerate(table.columns):
-        pointer = drafts[spec.name].pointer if spec.name in drafts else None
-        why = None if pointer is None else _unpointable(drafts, pointer.target)
-        if why is not None:
-            matches = scope.matches.without(scope.ref(spec.name), why)
-            drafts[spec.name] = draft(
-                replace(scope, matches=matches), index, spec, shaped.keys, pairs
-            )
-    columns: list[ColumnPlan] = []
-    for spec in table.columns:
-        if spec.name in plans:
-            columns.append(plans[spec.name])
-        else:
-            log.add(*drafts[spec.name].decisions)
-            columns.append(plan_column(drafts[spec.name]))
-    pks = [c.name for c in table.columns if c.primary_key]
+    columns = _plan_columns(scope, shaped, log)
     ordered = order_dates(columns, {c.name for c in table.columns if c.meta.fakeit is not None})
     log.add(*(_ordering_decision(table, o) for o in ordered))
     after = {o.column: o.after for o in ordered if o.obstacle is None}
@@ -243,6 +225,10 @@ def _plan_table(scope: Scope, log: DecisionLog) -> TablePlan:
         else c
         for c in columns
     )
+    formulas, calculated = plan_formulas(scope, labelled)
+    dates, moved = plan_cross_dates(scope, labelled, ordered)
+    log.add(*calculated, *moved)
+    pks = [c.name for c in table.columns if c.primary_key]
     return TablePlan(
         table=table,
         rows=scope.rows,
@@ -251,8 +237,38 @@ def _plan_table(scope: Scope, log: DecisionLog) -> TablePlan:
         primary_key=pks[0] if len(pks) == 1 else None,
         unique_sets=table.unique_sets,
         orderings=tuple(after.items()),
-        spine=spine,
+        spine=shaped.spine,
+        formulas=formulas,
+        dates=dates,
     )
+
+
+def _plan_columns(scope: Scope, shaped: Shaped, log: DecisionLog) -> list[ColumnPlan]:
+    """Return the plan of each column: from the spine if it has one, else from the metadata."""
+    spine, pairs = shaped.spine, find_pairs(scope)
+    drafts: dict[str, Draft] = {}
+    plans: dict[str, ColumnPlan] = {}
+    for index, spec in enumerate(scope.table.columns):
+        if spine is not None and spec.name in spine.names:
+            plans[spec.name] = spined(scope, spec, spine)
+        else:
+            drafts[spec.name] = draft(scope, index, spec, shaped.keys, pairs)
+    for index, spec in enumerate(scope.table.columns):
+        pointer = drafts[spec.name].pointer if spec.name in drafts else None
+        why = None if pointer is None else _unpointable(drafts, pointer.target)
+        if why is not None:
+            matches = scope.matches.without(scope.ref(spec.name), why)
+            drafts[spec.name] = draft(
+                replace(scope, matches=matches), index, spec, shaped.keys, pairs
+            )
+    columns: list[ColumnPlan] = []
+    for spec in scope.table.columns:
+        if spec.name in plans:
+            columns.append(plans[spec.name])
+        else:
+            log.add(*drafts[spec.name].decisions)
+            columns.append(plan_column(drafts[spec.name]))
+    return columns
 
 
 def _unpointable(drafts: Mapping[str, Draft], target: str) -> str | None:

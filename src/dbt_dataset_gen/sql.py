@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 
     import duckdb
 
+    from dbt_dataset_gen.crossdates import CrossDates
+    from dbt_dataset_gen.inference.arithmetic import Formula, Part
     from dbt_dataset_gen.planner import TablePlan
 
 # The library exists to build SQL, so modules here suppress Ruff's SQL injection rule per line.
@@ -160,6 +162,98 @@ def partner_updates(plan: TablePlan) -> list[str]:
             f"WHERE {FINAL}.{name} = {FINAL}.{ident(col.differs)} AND len({pool}) > 1"
         )
     return found
+
+
+def calculated(plan: TablePlan, formula: Formula) -> str:
+    """Return SQL for the result of a formula in a row, or NULL if it does not fit the column.
+
+    The parts are doubles, so that no integer or decimal product overflows.
+    """
+    sql_type = next(c.sql_type for c in plan.columns if c.name == formula.result)
+    first, *rest = formula.parts
+    expr = "".join(f" {p.sign} {_number(p)}" for p in rest)
+    return f"TRY_CAST({_number(first)}{expr} AS {sql_type.sql})"
+
+
+def _number(part: Part) -> str:
+    value = f"CAST({ident(part.name)} AS DOUBLE)"
+    return f"coalesce({value}, 0)" if part.is_optional else value
+
+
+def has_parts(formula: Formula) -> str:
+    """Return a predicate that holds when a result and every part that it needs have a value."""
+    names = (formula.result, *(p.name for p in formula.parts if not p.is_optional))
+    return " AND ".join(f"{ident(n)} IS NOT NULL" for n in names)
+
+
+def arithmetic_updates(plan: TablePlan) -> list[str]:
+    """Return UPDATEs that make each result the calculation on the parts in its row."""
+    return [
+        f"UPDATE {FINAL} SET {ident(f.result)} = "  # ruff: ignore[suspicious-sql-string-construction]
+        f"coalesce({calculated(plan, f)}, {ident(f.result)}) WHERE {has_parts(f)}"
+        for f in plan.formulas
+    ]
+
+
+def date_updates(plan: TablePlan) -> list[str]:
+    """Return UPDATEs that move dates into the life of the parent, and then restore their order.
+
+    A date moves only if it lies before the birth of the parent or at its close. It goes to a
+    random point after the birth. The dates that follow others in a row move after them again.
+    """
+    found = plan.dates
+    if found is None:
+        return []
+    moved = [_move_into_life(plan, found, name) for name in found.columns]
+    restored = [
+        _move_after(plan, FINAL, name, preds, f"{ident(name)} < {latest(preds)}")
+        for name, preds in plan.orderings
+    ]
+    return [*moved, *restored]
+
+
+def outside_life(plan: TablePlan, found: CrossDates, name: str) -> str:
+    """Return a query for the rows whose date is before the birth of the parent or at its close."""
+    sql_type = next(c.sql_type.sql for c in plan.columns if c.name == name)
+    return (
+        f"SELECT count(*) FROM {plan.target} AS c JOIN ({_parents(found, sql_type)}) AS p "  # ruff: ignore[suspicious-sql-string-construction]
+        f"ON {_key(found, found.child_id, 'c')} = p.__k WHERE {_outside(f'c.{ident(name)}')}"
+    )
+
+
+def _parents(found: CrossDates, sql_type: str) -> str:
+    """Return a query for each parent with its id `__k`, its birth `__b` and its close `__e`."""
+    close = f"CAST({'NULL' if found.close is None else ident(found.close)} AS {sql_type})"
+    return (
+        f"SELECT {_key(found, found.parent_id)} AS __k, CAST({ident(found.birth)} AS {sql_type}) "  # ruff: ignore[suspicious-sql-string-construction]
+        f"AS __b, {close} AS __e FROM {found.target} WHERE {ident(found.birth)} IS NOT NULL"
+    )
+
+
+def _key(found: CrossDates, name: str, table: str | None = None) -> str:
+    column = ident(name) if table is None else f"{table}.{ident(name)}"
+    return f"CAST({column} AS VARCHAR)" if found.is_cast else column
+
+
+def _outside(column: str) -> str:
+    return f"{column} IS NOT NULL AND ({column} < p.__b OR (p.__e > p.__b AND {column} >= p.__e))"
+
+
+def _move_into_life(plan: TablePlan, found: CrossDates, name: str) -> str:
+    sql_type = next(c.sql_type.sql for c in plan.columns if c.name == name)
+    now = f"CAST(now() AS {sql_type})"
+    if sql_type == "DATE":
+        room = f"least(365, {now} - p.__b, p.__e - p.__b - 1)"
+        offset = f"CAST(floor(random() * (greatest(0, {room}) + 1)) AS INTEGER)"
+    else:
+        room = f"least(31536000, epoch({now}) - epoch(p.__b), epoch(p.__e) - epoch(p.__b) - 1)"
+        offset = f"to_seconds(CAST(floor(random() * (greatest(0, {room}) + 1)) AS BIGINT))"
+    return (
+        f"UPDATE {FINAL} SET {ident(name)} = CAST(p.__b + {offset} AS {sql_type}) "  # ruff: ignore[suspicious-sql-string-construction]
+        f"FROM ({_parents(found, sql_type)}) AS p "
+        f"WHERE {_key(found, found.child_id, FINAL)} = p.__k "
+        f"AND {_outside(f'{FINAL}.{ident(name)}')}"
+    )
 
 
 def latest(names: Sequence[str]) -> str:
