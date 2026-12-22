@@ -1,6 +1,6 @@
 """Keeps the dates of a row in line with the thing that it refers to.
 
-An event happens after the thing that it is about has opened, and before it has closed. A row
+An event happens after the thing that it is about has opened, and not after it has closed. A row
 gets no earlier date than its parent. The planner finds the parent through an id that the row
 shares with it. Only dates that nothing else decides move.
 """
@@ -32,7 +32,7 @@ class CrossDates:
 
     The `child_id` holds values of the `parent_id` of the parent, `target`.
     No `columns` date is before the `birth` of its parent.
-    Each is before its `close`, if it has one.
+    Each is not after its `close`, if it has one.
     """
 
     parent: str
@@ -77,7 +77,7 @@ def plan_cross_dates(
 def _decision(scope: Scope, found: CrossDates, name: str) -> Decision:
     conclusion = f"never before {found.parent}.{found.birth}"
     if found.close is not None:
-        conclusion += f", and before {found.parent}.{found.close}"
+        conclusion += f", and not after {found.parent}.{found.close}"
     why = f"{found.child_id} refers to {found.parent}.{found.parent_id}"
     return Decision(scope.table.key, name, conclusion, (why, f"{name} is free to move"))
 

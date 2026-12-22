@@ -125,12 +125,15 @@ def _with_sources(
 ) -> dict[str, TableKind]:
     """Return the kinds, with a base for each aggregate that its name does not tell.
 
-    It is the table with the most rows that has every id and code of the aggregate.
+    It is the table with the most rows that has every id and code of the aggregate. A table of
+    things is the group, not the base: an event or detail that its totals name is the base.
     """
     found = dict(kinds)
     for subject in subjects:
         uid, kind = subject.table.unique_id, kinds[subject.table.unique_id]
-        if kind.role != R.AGGREGATE or kind.base is not None:
+        if kind.role != R.AGGREGATE or kind.is_given:
+            continue
+        if kind.base is not None and kinds[kind.base].role in {R.EVENT, R.DETAIL}:
             continue
         keys = {
             normalize(c.name) for c in subject.table.columns if is_id(c.name) or is_code(c.name)
@@ -144,14 +147,32 @@ def _with_sources(
             and kinds[s.table.unique_id].base != uid
             and keys <= set(s.names)
         ]
+        stems = {
+            w
+            for c in subject.table.columns
+            if not (is_id(c.name) or is_code(c.name))
+            for w in normalize(c.name).split("_")
+        }
+        if kind.base is not None:
+            options = [
+                s
+                for s in options
+                if kinds[s.table.unique_id].role in {R.EVENT, R.DETAIL}
+                and not stems.isdisjoint(kinds[s.table.unique_id].entity)
+            ]
         if len(options) == 0:
             continue
         base = max(options, key=lambda s: _bigger(s, kinds, counts))
-        why = f"no table is named for it, and {base.table.key} has {', '.join(sorted(keys))}"
+        why = f"{base.table.key} has {', '.join(sorted(keys))}, and its name is in the totals"
+        if kind.base is None:
+            why = f"no table is named for it, and {base.table.key} has {', '.join(sorted(keys))}"
         decision = Decision(
             subject.table.key, None, f"aggregate, based on {base.table.key}", (why,)
         )
-        found[uid] = replace(kind, base=base.table.unique_id, decisions=(*kind.decisions, decision))
+        kept = tuple(
+            d for d in kind.decisions if not d.conclusion.startswith("aggregate, based on")
+        )
+        found[uid] = replace(kind, base=base.table.unique_id, decisions=(*kept, decision))
     return found
 
 

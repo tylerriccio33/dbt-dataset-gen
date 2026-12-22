@@ -266,3 +266,28 @@ def test_unmatched_totals_keep_their_usual_values(data: Data) -> None:
     assert report.generators["s.txn_smry.last_login_dt"] != "total"
     assert report.generators["s.txn_smry.active_flag"] != "total"
     assert report.generators["s.txn_smry.acct_id"] == "total"
+
+
+def test_the_events_that_the_totals_name_are_the_base(data: Data) -> None:
+    """`acct_txn_smry` groups by account and counts transactions, so `txn` is its base."""
+    acct = [column("acct_id", "bigint"), column("open_dt", "date")]
+    smry = [
+        column("acct_id", "bigint"),
+        column("txn_month", "date"),
+        column("txn_cnt", "integer"),
+        column("tot_txn_amt", "decimal(18,2)"),
+        column("last_txn_dt", "date"),
+    ]
+    report = data.run({"acct": acct, "txn": TXN, "acct_txn_smry": smry})
+    based = [str(d) for d in report.decisions if "aggregate, based on" in str(d)]
+    assert len(based) == 1
+    assert based[0].startswith("s.acct_txn_smry: aggregate, based on s.txn")
+    same = (
+        "SELECT count(*) FROM (SELECT acct_id, CAST(date_trunc('month', txn_dt) AS DATE) AS m, "
+        "count(*) AS c, sum(txn_amt) AS s, max(txn_dt) AS d FROM raw.txn "
+        "WHERE acct_id IS NOT NULL AND txn_dt IS NOT NULL GROUP BY 1, 2) AS g FULL JOIN "
+        "raw.acct_txn_smry AS a ON g.acct_id = a.acct_id AND g.m = a.txn_month "
+        "WHERE g.c IS DISTINCT FROM a.txn_cnt OR g.s IS DISTINCT FROM a.tot_txn_amt "
+        "OR g.d IS DISTINCT FROM a.last_txn_dt"
+    )
+    assert data.number(same) == 0

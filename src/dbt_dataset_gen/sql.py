@@ -181,8 +181,8 @@ def _number(part: Part) -> str:
 
 
 def has_parts(formula: Formula) -> str:
-    """Return a predicate that holds when a result and every part that it needs have a value."""
-    names = (formula.result, *(p.name for p in formula.parts if not p.is_optional))
+    """Return a predicate that holds when every part that the result needs has a value."""
+    names = [p.name for p in formula.parts if not p.is_optional]
     return " AND ".join(f"{ident(n)} IS NOT NULL" for n in names)
 
 
@@ -222,11 +222,17 @@ def outside_life(plan: TablePlan, found: CrossDates, name: str) -> str:
 
 
 def _parents(found: CrossDates, sql_type: str) -> str:
-    """Return a query for each parent with its id `__k`, its birth `__b` and its close `__e`."""
+    """Return a query for each parent with its id `__k`, its birth `__b` and its close `__e`.
+
+    A parent that has a close but no birth starts a year before it.
+    """
+    birth = f"CAST({ident(found.birth)} AS {sql_type})"
     close = f"CAST({'NULL' if found.close is None else ident(found.close)} AS {sql_type})"
+    year = "365" if sql_type == "DATE" else "to_seconds(31536000)"
+    born = f"coalesce({birth}, {close} - {year})"
     return (
-        f"SELECT {_key(found, found.parent_id)} AS __k, CAST({ident(found.birth)} AS {sql_type}) "  # ruff: ignore[suspicious-sql-string-construction]
-        f"AS __b, {close} AS __e FROM {found.target} WHERE {ident(found.birth)} IS NOT NULL"
+        f"SELECT {_key(found, found.parent_id)} AS __k, {born} AS __b, {close} AS __e "  # ruff: ignore[suspicious-sql-string-construction]
+        f"FROM {found.target} WHERE {born} IS NOT NULL"
     )
 
 
@@ -236,17 +242,17 @@ def _key(found: CrossDates, name: str, table: str | None = None) -> str:
 
 
 def _outside(column: str) -> str:
-    return f"{column} IS NOT NULL AND ({column} < p.__b OR (p.__e > p.__b AND {column} >= p.__e))"
+    return f"{column} IS NOT NULL AND ({column} < p.__b OR (p.__e >= p.__b AND {column} > p.__e))"
 
 
 def _move_into_life(plan: TablePlan, found: CrossDates, name: str) -> str:
     sql_type = next(c.sql_type.sql for c in plan.columns if c.name == name)
     now = f"CAST(now() AS {sql_type})"
     if sql_type == "DATE":
-        room = f"least(365, {now} - p.__b, p.__e - p.__b - 1)"
+        room = f"least(365, {now} - p.__b, p.__e - p.__b)"
         offset = f"CAST(floor(random() * (greatest(0, {room}) + 1)) AS INTEGER)"
     else:
-        room = f"least(31536000, epoch({now}) - epoch(p.__b), epoch(p.__e) - epoch(p.__b) - 1)"
+        room = f"least(31536000, epoch({now}) - epoch(p.__b), epoch(p.__e) - epoch(p.__b))"
         offset = f"to_seconds(CAST(floor(random() * (greatest(0, {room}) + 1)) AS BIGINT))"
     return (
         f"UPDATE {FINAL} SET {ident(name)} = CAST(p.__b + {offset} AS {sql_type}) "  # ruff: ignore[suspicious-sql-string-construction]
