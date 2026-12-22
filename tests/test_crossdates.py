@@ -17,7 +17,7 @@ TXN: list[Spec] = [
 ]
 BAD = (
     "SELECT count(*) FROM raw.{c} AS c JOIN raw.{p} AS p ON c.{k} = p.{k} WHERE c.{d} < p.{o} "
-    "OR (p.{e} > p.{o} AND c.{d} >= p.{e})"
+    "OR (p.{e} >= p.{o} AND c.{d} > p.{e})"
 )
 
 
@@ -29,7 +29,7 @@ def test_no_event_before_its_account_opened(data: Data) -> None:
     assert data.number("SELECT count(*) FROM raw.txn WHERE post_dt < txn_dt") == 0
     assert data.number("SELECT count(txn_dt) FROM raw.txn") > 1000
     assert (
-        "s.txn.txn_dt: never before s.acct.open_dt, and before s.acct.close_dt "
+        "s.txn.txn_dt: never before s.acct.open_dt, and not after s.acct.close_dt "
         "(acct_id refers to s.acct.acct_id; txn_dt is free to move)"
     ) in {str(d) for d in report.decisions}
 
@@ -47,8 +47,8 @@ def test_dates_and_timestamps(data: Data, child: str, parent: str) -> None:
     bad = (
         "SELECT count(*) FROM raw.txn AS c JOIN raw.acct AS p USING (acct_id) "  # ruff: ignore[suspicious-sql-string-construction]
         f"WHERE c.txn_dt < CAST(p.open_dt AS {cast}) "
-        f"OR (CAST(p.close_dt AS {cast}) > CAST(p.open_dt AS {cast}) "
-        f"AND c.txn_dt >= CAST(p.close_dt AS {cast}))"
+        f"OR (CAST(p.close_dt AS {cast}) >= CAST(p.open_dt AS {cast}) "
+        f"AND c.txn_dt > CAST(p.close_dt AS {cast}))"
     )
     assert data.number(bad) == 0
 
@@ -148,3 +148,19 @@ def test_a_unique_set_of_dates_stays(data: Data) -> None:
     assert not any(
         d.subject == "txn_dt" and "never before s.acct" in str(d) for d in report.decisions
     )
+
+
+def test_a_parent_without_an_open_date_still_has_a_close(data: Data) -> None:
+    """Without a birth, the events still do not follow the close. A close on the day it opened counts."""
+    acct = [
+        column("acct_id", "bigint"),
+        column("open_dt", "date"),
+        column("close_dt", "date"),
+    ]
+    _ = data.run({"acct": acct, "txn": TXN}, counts={"acct": 1000, "txn": 1000})
+    assert (
+        data.number("SELECT count(*) FROM raw.acct WHERE open_dt IS NULL AND close_dt IS NOT NULL")
+        > 0
+    )
+    bad = "SELECT count(*) FROM raw.txn AS t JOIN raw.acct AS a USING (acct_id) WHERE t.txn_dt > a.close_dt"
+    assert data.number(bad) == 0

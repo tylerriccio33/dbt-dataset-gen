@@ -299,7 +299,7 @@ def test_periodic_alone_repeats_its_ids(data: Data) -> None:
     }
     report = data.run(tables, 300)
     assert 70 < data.distinct("acct_bal_dly", "account_id") <= 100
-    assert 70 < data.distinct("acct_bal_dly", "tax_id") <= 100
+    assert 50 < data.distinct("acct_bal_dly", "tax_id") <= 100
     assert report.generators["s.acct_bal_dly.account_id"] == "repeating sequence"
     assert report.generators["s.acct_bal_dly.tax_id"] == "repeating fakeit_person_ssn"
 

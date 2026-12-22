@@ -42,6 +42,7 @@ ABBREVIATIONS = _spell(
     transfer="xfer trnsfr",
     # measures
     amount="amt",
+    available="avail",
     average="avg",
     balance="bal",
     count="cnt",

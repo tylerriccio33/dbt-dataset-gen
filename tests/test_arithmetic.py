@@ -256,3 +256,37 @@ def test_names_that_make_a_formula(names: list[str], result: str | None, parts: 
     assert money is not None
     found = find_formulas(dict.fromkeys(names, money))
     assert [(f.result, f.text) for f in found] == ([] if result is None else [(result, parts)])
+
+
+def test_balances_and_limits_in_their_short_spellings(data: Data) -> None:
+    """`avail_bal_amt` and `avail_credit_amt` are calculated from `ledger_bal_amt` and the rest."""
+    specs = [
+        column(n, MONEY)
+        for n in (
+            "ledger_bal_amt",
+            "hold_amt",
+            "avail_bal_amt",
+            "credit_lmt_amt",
+            "avail_credit_amt",
+        )
+    ]
+    report = data.run({"acct": specs}, rows=300)
+    said = {str(d) for d in report.decisions}
+    assert "s.acct.avail_bal_amt: is ledger_bal_amt - hold_amt (its name says so)" in said
+    assert "s.acct.avail_credit_amt: is credit_lmt_amt - ledger_bal_amt (its name says so)" in said
+    for result, text, needs in (
+        ("avail_bal_amt", "ledger_bal_amt - hold_amt", "ledger_bal_amt, hold_amt"),
+        ("avail_credit_amt", "credit_lmt_amt - ledger_bal_amt", "credit_lmt_amt, ledger_bal_amt"),
+    ):
+        both = " AND ".join(f"{n.strip()} IS NOT NULL" for n in needs.split(","))
+        where = f"FROM raw.acct WHERE {both}"
+        assert data.number(f"SELECT count(*) {where}") > 100  # ruff: ignore[suspicious-sql-string-construction]
+        assert data.number(f"SELECT count(*) {where} AND {result} IS DISTINCT FROM {text}") == 0  # ruff: ignore[suspicious-sql-string-construction]
+
+
+def test_a_result_is_null_only_if_a_part_is(data: Data) -> None:
+    """The nulls of the result column do not apply where all the parts have values."""
+    _ = data.run({"line": FORMULAS[0][0]}, rows=1000)
+    where = "FROM raw.line WHERE qty IS NOT NULL AND unit_price IS NOT NULL"
+    assert data.number(f"SELECT count(*) {where} AND ext_amt IS NULL") == 0  # ruff: ignore[suspicious-sql-string-construction]
+    assert data.number(f"SELECT count(*) {where}") > 500  # ruff: ignore[suspicious-sql-string-construction]

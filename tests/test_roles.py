@@ -172,7 +172,7 @@ CASES: list[Case] = [
         [TXN, ACCT],
         "aggregate",
         "account_transaction",
-        "s.acct",
+        "s.txn",
     ),
     ("agg_sales: region_cd total_amt", [], "aggregate", "sale", None),
     ("acct_bal_mtd: acct_id bal_amt", [BAL], "aggregate", "account_balance", "s.acct_bal"),

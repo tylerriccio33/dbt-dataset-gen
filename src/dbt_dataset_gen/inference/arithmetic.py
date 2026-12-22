@@ -80,7 +80,7 @@ RULES = (
         ),
     ),
     Rule(
-        ("available_balance", "avail_balance"),
+        ("available_balance",),
         (
             Term(("ledger_balance", "current_balance")),
             Term(("hold_amount", "held_amount", "hold"), MINUS),
@@ -96,10 +96,10 @@ RULES = (
         ),
     ),
     Rule(
-        ("available_credit", "avail_credit"),
+        ("available_credit",),
         (
             Term(("credit_limit",)),
-            Term(("current_balance", "balance"), MINUS),
+            Term(("ledger_balance", "current_balance", "balance"), MINUS),
         ),
     ),
 )
@@ -113,7 +113,9 @@ def find_formulas(types: Mapping[str, SqlType]) -> list[Formula]:
     names: dict[str, str] = {}
     for name, sql_type in types.items():
         if sql_type.family in NUMBERS:
-            _ = names.setdefault(normalize(name), name)
+            key = normalize(name)
+            _ = names.setdefault(key, name)
+            _ = names.setdefault(key.removesuffix("_amount"), name)
     found: list[Formula] = []
     for rule in RULES:
         result = next((names[n] for n in rule.results if n in names), None)

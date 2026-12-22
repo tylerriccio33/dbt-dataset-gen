@@ -154,7 +154,7 @@ Three more rules apply to every table. Names can call a column a result. `qty * 
 `ext_amt`, and `orig - paid` is `remaining`. Each row then
 holds that result, unless a test, constraint, meta or reference decides the column. Repeating ids and
 codes favour a few values. The top tenth of 1,000 accounts holds about half of 10,000 transactions.
-An event never comes before its account opened, and comes before the close if there is one.
+An event never comes before its account opened, and not after the close if there is one.
 A child is not created before its parent.
 
 Event tables (`txn`, `pmt`, `fact_`, `evt`, `log`) have five times `--rows`. Lookups, periodic,

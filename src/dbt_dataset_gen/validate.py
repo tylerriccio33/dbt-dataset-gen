@@ -53,7 +53,8 @@ def _failed_probes(conn: duckdb.DuckDBPyConnection, plan: TablePlan, rows: int) 
     for name, preds in plan.orderings:
         probes[f"{name} after {list(preds)}"] = f"bool_or({ident(name)} < {latest(preds)})"
     for formula in plan.formulas:
-        done = f"{ident(formula.result)} <> {calculated(plan, formula)}"
+        want = calculated(plan, formula)
+        done = f"{ident(formula.result)} IS DISTINCT FROM {want} AND {want} IS NOT NULL"
         probes[f"{formula.result} is {formula.text}"] = f"bool_or({has_parts(formula)} AND {done})"
     for group in plan.unique_sets:
         # unique_combination_of_columns groups NULLs together, as row() DISTINCT does.
