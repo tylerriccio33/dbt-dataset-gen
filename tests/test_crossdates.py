@@ -151,7 +151,7 @@ def test_a_unique_set_of_dates_stays(data: Data) -> None:
 
 
 def test_a_parent_without_an_open_date_still_has_a_close(data: Data) -> None:
-    """Without a birth, the events still do not follow the close. A close on the day it opened counts."""
+    """Without a birth, an event still does not follow the close."""
     acct = [
         column("acct_id", "bigint"),
         column("open_dt", "date"),
@@ -162,5 +162,8 @@ def test_a_parent_without_an_open_date_still_has_a_close(data: Data) -> None:
         data.number("SELECT count(*) FROM raw.acct WHERE open_dt IS NULL AND close_dt IS NOT NULL")
         > 0
     )
-    bad = "SELECT count(*) FROM raw.txn AS t JOIN raw.acct AS a USING (acct_id) WHERE t.txn_dt > a.close_dt"
+    bad = (
+        "SELECT count(*) FROM raw.txn AS t JOIN raw.acct AS a USING (acct_id) "
+        "WHERE t.txn_dt > a.close_dt"
+    )
     assert data.number(bad) == 0

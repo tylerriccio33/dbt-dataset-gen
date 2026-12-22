@@ -126,7 +126,7 @@ def _with_sources(
     """Return the kinds, with a base for each aggregate that its name does not tell.
 
     It is the table with the most rows that has every id and code of the aggregate. A table of
-    things is the group, not the base: an event or detail that its totals name is the base.
+    things is the group, not the base. An event or detail that its totals name is the base.
     """
     found = dict(kinds)
     for subject in subjects:
