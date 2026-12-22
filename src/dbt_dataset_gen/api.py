@@ -5,6 +5,7 @@ from pathlib import Path
 
 import duckdb
 
+from dbt_dataset_gen.catalog_file import with_catalog
 from dbt_dataset_gen.decisions import Decision, DecisionLog
 from dbt_dataset_gen.errors import (
     CheckConstraintWarning,
@@ -58,6 +59,7 @@ def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
     target: str | Path | duckdb.DuckDBPyConnection = "test.duckdb",
     *,
     manifest_path: str | Path | None = None,
+    catalog_path: str | Path | None = None,
     source_paths: Sequence[str] = ("models/staging",),
     rows: int = 100,
     rows_per_table: Mapping[str, int] | None = None,
@@ -71,6 +73,9 @@ def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
         project_dir: dbt project root.
         target: DuckDB file path or an open connection.
         manifest_path: defaults to `<project_dir>/target/manifest.json`.
+        catalog_path: a `catalog.json` from `dbt docs generate`, which fills types, columns,
+            views and sizes that the manifest lacks. Defaults to `<project_dir>/target/catalog.json`
+            if that exists. A missing file given here is an error.
         source_paths: keep sources whose YAML path starts with one of these.
         rows: rows per table.
         rows_per_table: per-table overrides keyed by `source_name.table_name`.
@@ -93,7 +98,11 @@ def generate(  # ruff: ignore[too-many-parameters] public keyword-only options
         else Path(manifest_path)
     )
     tables, found = load_manifest(path, source_paths)
+    tables, used = with_catalog(
+        tables, Path(project_dir), None if catalog_path is None else Path(catalog_path)
+    )
     log = DecisionLog()
+    log.add(*used)
     plans, planned = plan(tables, rows, rows_per_table, null_rate, log)
     collected = [*found, *planned]
     owned = not isinstance(target, duckdb.DuckDBPyConnection)

@@ -98,6 +98,8 @@ def _copy(claim: Claim) -> Verdict:
         return Verdict(claim.marker.clear, (f"there is no other table of {thing}",))
     shared = len(subject.names.keys() & base.names.keys())
     evidence = f"shares {shared} of {len(subject.names)} columns with {base.table.key}"
+    if subject.table.is_view:
+        evidence += "; the catalog says it is a view"
     own = subject.own_id()
     if not claim.marker.clear and own is not None and own not in base.names.values():
         return Verdict(holds=False, evidence=(evidence, f"{own} is its own id"))

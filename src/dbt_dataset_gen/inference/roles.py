@@ -341,6 +341,8 @@ def _claims(subject: Subject, subjects: Sequence[Subject]) -> Iterator[Claim]:
         yield Claim(subject, R.HISTORY, None, Marker(R.HISTORY, "history"), base)
     if len(copies) > 0 and original is None:
         yield _claim(subject, _clearest(copies), None)
+    if subject.table.is_view and len(copies) == 0:
+        yield Claim(subject, R.COPY, None, Marker(R.COPY, "view"), _find_things(subject, subjects))
 
 
 def _claim(subject: Subject, part: Part, base: Subject | None) -> Claim:
@@ -372,7 +374,11 @@ def _find_original(subject: Subject, subjects: Sequence[Subject]) -> Subject | N
 
 def _find_things(subject: Subject, subjects: Sequence[Subject]) -> Subject | None:
     """Return the table that holds the things themselves, like `cust` for `cust_lkp`."""
-    plain = (s for s in subjects if s.name.core == subject.name.core and len(s.name.kinds) == 0)
+    plain = (
+        s
+        for s in subjects
+        if s is not subject and s.name.core == subject.name.core and len(s.name.kinds) == 0
+    )
     return next(plain, None)
 
 

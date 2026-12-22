@@ -136,3 +136,21 @@ def test_local_extension_file(project: Path) -> None:
     with warnings.catch_warnings(record=True):
         _ = generate(project, database, rows=20, extension_path=_extension())
     _build(project, database)
+
+
+def test_catalog_adds_a_column(project: Path) -> None:
+    """A catalog in the default place gives a source a column that the YAML lacks."""
+    catalog = {
+        "sources": {
+            "source.sample_shop.shop.customers": {
+                "metadata": {"type": "BASE TABLE"},
+                "columns": {"loyalty_dt": {"name": "loyalty_dt", "index": 99, "type": "DATE"}},
+            }
+        }
+    }
+    _ = (project / "target" / "catalog.json").write_text(json.dumps(catalog))
+    database = project / "catalog.duckdb"
+    with warnings.catch_warnings(record=True):
+        report = generate(project, database, rows=20)
+    assert "shop.customers.loyalty_dt" in report.generators
+    (project / "target" / "catalog.json").unlink()

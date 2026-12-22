@@ -12,6 +12,7 @@ class _Args(argparse.Namespace):
     project_dir: str = "."
     target: str = "test.duckdb"
     manifest: str | None = None
+    catalog: str | None = None
     source_paths: list[str] | None = None
     rows: int = 100
     rows_for: list[tuple[str, int]] | None = None
@@ -36,6 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     _ = gen.add_argument("--project-dir", default=".")
     _ = gen.add_argument("--target", default="test.duckdb")
     _ = gen.add_argument("--manifest")
+    _ = gen.add_argument("--catalog")
     _ = gen.add_argument("--source-path", action="append", dest="source_paths")
     _ = gen.add_argument("--rows", type=int, default=100)
     _ = gen.add_argument("--rows-for", type=_rows_for, action="append", metavar="SRC.TBL=N")
@@ -77,6 +79,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.project_dir,
                 args.target,
                 manifest_path=args.manifest,
+                catalog_path=args.catalog,
                 source_paths=paths,
                 rows=args.rows,
                 rows_per_table=dict(args.rows_for) if args.rows_for is not None else None,

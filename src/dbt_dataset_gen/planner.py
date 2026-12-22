@@ -1,5 +1,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from statistics import median_low
 
 from dbt_dataset_gen.catalog import Catalog
 from dbt_dataset_gen.checks import all_checks
@@ -74,7 +75,8 @@ def plan(
     if not 0 <= null_rate <= 1:
         msg = "null_rate must be between 0 and 1"
         raise DatasetGenError(msg)
-    counts, fixed = _row_counts(tables, rows, rows_per_table)
+    log = DecisionLog() if log is None else log
+    counts, fixed = _row_counts(tables, rows, rows_per_table, log)
     warnings: list[DatasetGenWarning] = []
     by_id = {t.unique_id: _resolve_relationships(t, tables, warnings) for t in tables}
     types = {
@@ -87,7 +89,6 @@ def plan(
     sizes, sized = size_tables(scope)
     catalog = replace(catalog, counts=sizes)
     scope = replace(scope, catalog=catalog, matches=match_columns(catalog, declared))
-    log = DecisionLog() if log is None else log
     plans: list[TablePlan] = []
     earlier: dict[str, Written] = {}
     for uid in topological_order(add_soft_parents(catalog, scope.matches)):
@@ -110,9 +111,14 @@ def _written(table_plan: TablePlan) -> Written:
 
 
 def _row_counts(
-    tables: Sequence[SourceTable], rows: int, rows_per_table: Mapping[str, int] | None
+    tables: Sequence[SourceTable],
+    rows: int,
+    rows_per_table: Mapping[str, int] | None,
+    log: DecisionLog,
 ) -> tuple[dict[str, int], frozenset[str]]:
     """Return the rows that the user asked for, and the tables with a number of their own.
+
+    The sizes in the catalog scale `rows` for the others, if half of the tables have one.
 
     Raises:
         DatasetGenError: If a table is unknown or a number is negative.
@@ -123,11 +129,26 @@ def _row_counts(
     if len(unknown) > 0:
         msg = f"rows_per_table has unknown tables {unknown}; known: {sorted(keys)}"
         raise DatasetGenError(msg)
-    counts = {t.unique_id: overrides.get(t.key, rows) for t in tables}
+    hinted = _hinted(tables, rows, log)
+    counts = {t.unique_id: overrides.get(t.key, hinted.get(t.unique_id, rows)) for t in tables}
     if any(n < 0 for n in counts.values()):
         msg = "row counts must be >= 0"
         raise DatasetGenError(msg)
     return counts, frozenset(t.unique_id for t in tables if t.key in overrides)
+
+
+def _hinted(tables: Sequence[SourceTable], rows: int, log: DecisionLog) -> dict[str, int]:
+    """Return rows that keep the ratios of the sizes in the catalog, the median one at `rows`."""
+    sizes = {t.unique_id: t.size_hint for t in tables if t.size_hint is not None}
+    middle = median_low(sizes.values()) if len(sizes) > 0 else 0
+    if 2 * len(sizes) < len(tables) or middle <= 0:
+        return {}
+    scaled = {
+        uid: max(1, round(rows * size / middle)) if rows > 0 else 0 for uid, size in sizes.items()
+    }
+    keys = {t.unique_id: t.key for t in tables}
+    log.add(*(Decision(keys[u], None, f"{n} rows (catalog size hint)") for u, n in scaled.items()))
+    return scaled
 
 
 def topological_order(parents: Mapping[str, set[str]]) -> list[str]:
