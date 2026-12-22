@@ -21,6 +21,11 @@ SMRY: list[Spec] = [
     column("last_txn_dt", "date"),
     column("first_txn_dt", "date"),
 ]
+# Three accounts share 500 transactions, so some month of an account surely holds several.
+FEW_ACCOUNTS: list[Spec] = [
+    column("acct_id", "integer", meta={"min": 1, "max": 3}) if c[0]["name"] == "acct_id" else c
+    for c in TXN
+]
 # What each column of the aggregate holds, from the rows of one group.
 GROUP = """
     SELECT acct_id, CAST(date_trunc('month', txn_dt) AS DATE) AS m,
@@ -44,7 +49,7 @@ def groups(data: Data, table: str = "txn_smry") -> float:
 
 def test_totals_are_those_of_the_detail(data: Data) -> None:
     """Counts, sums, averages, extremes and dates are exactly those of a GROUP BY."""
-    report = data.run({"txn": TXN, "txn_smry": SMRY})
+    report = data.run({"txn": FEW_ACCOUNTS, "txn_smry": SMRY})
     assert report.tables["s.txn"] == 500
     assert data.number(f"SELECT count(*) FROM ({GROUP})") == report.tables["s.txn_smry"] > 100  # ruff: ignore[suspicious-sql-string-construction]
     assert groups(data) == 0
