@@ -120,7 +120,10 @@ def _home(scope: Scope, col: ColumnPlan) -> Ref | None:
         rel = scope.spec(col.name).relationship
         return None if rel is None or rel.parent is None else (rel.parent, rel.field)
     if col.generator.startswith("shared("):
-        return scope.matches.peer(scope.ref(col.name), scope.earlier)
+        ref = scope.ref(col.name)
+        found = scope.matches.pointer(ref)
+        peer = scope.matches.peer(ref, scope.earlier)
+        return peer if peer is not None or found is None else found.home
     return None
 
 

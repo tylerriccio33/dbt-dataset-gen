@@ -34,6 +34,20 @@ def test_no_event_before_its_account_opened(data: Data) -> None:
     ) in {str(d) for d in report.decisions}
 
 
+def test_an_event_that_only_has_prefixed_ids(data: Data) -> None:
+    """A payment between accounts lies in the life of the account that it comes from."""
+    pmt = [
+        column("pmt_id", "integer"),
+        column("from_acct_id", "integer"),
+        column("to_acct_id", "integer"),
+        column("pmt_dt", "date"),
+    ]
+    _ = data.run({"acct": ACCT, "pmt": pmt}, counts={"acct": 200, "pmt": 1000})
+    bad = BAD.format(c="pmt", p="acct", k="acct_id", d="pmt_dt", o="open_dt", e="close_dt")
+    assert data.number(bad.replace("c.acct_id", "c.from_acct_id")) == 0
+    assert data.number("SELECT count(pmt_dt) FROM raw.pmt") > 500
+
+
 @pytest.mark.parametrize(
     ("child", "parent"),
     [("date", "date"), ("timestamp", "timestamp"), ("date", "timestamp"), ("timestamp", "date")],
